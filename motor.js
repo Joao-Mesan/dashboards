@@ -6,7 +6,7 @@
 (function () {
 'use strict';
 
-var VERSION = '1.17.0';
+var VERSION = '1.18.0';
 var D = window.DASH || {};
 var ROOT = document.getElementById(D.elemento || 'dash');
 if (!ROOT) return;
@@ -267,7 +267,7 @@ container-type:inline-size;max-width:1120px;margin:0 auto;background:var(--bg);c
 .dz .ccard:nth-child(odd){background:color-mix(in srgb,var(--tx) 3%,transparent)}.dz .ccard{padding:12px 10px;border-radius:10px;border-bottom:0}\
 .dz tbody tr:nth-child(even) td{background:var(--card2)}\
 .dz .hero-t{font-size:12px;text-transform:uppercase;letter-spacing:.08em;color:var(--mut);margin-bottom:6px}\
-.dz.locked{min-height:420px}.dz.locked>:not(.lock){display:none}.dz.locked .lock{position:static;padding:60px 0;background:transparent}\
+.dz.full{position:fixed;top:0;left:0;right:0;bottom:0;width:auto;max-width:none;margin:0;border-radius:0;overflow:auto;-webkit-overflow-scrolling:touch;z-index:2147483000;padding-left:max(16px,calc((100% - 1120px)/2));padding-right:max(16px,calc((100% - 1120px)/2))}.dz.locked{min-height:420px}.dz.locked>:not(.lock){display:none}.dz.locked .lock{position:static;padding:60px 0;background:transparent}\
 .dz .pills.scrollx{flex-wrap:nowrap;overflow-x:auto;scrollbar-width:none;padding-bottom:2px}.dz .pills.scrollx .pill{white-space:nowrap}\
 @container (max-width:640px){.dz{padding:12px;font-size:13.5px}.dz h1{font-size:17px}.dz .hero{font-size:15.5px}\
 .dz .grid{grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}.dz .grid.g2{grid-template-columns:1fr}\
@@ -286,7 +286,7 @@ container-type:inline-size;max-width:1120px;margin:0 auto;background:var(--bg);c
    dentro de iframe, ajusta o iframe (mesma origem) e avisa a página-mãe por postMessage. */
 function fitHost() {
   try {
-    if (!ROOT || !ROOT.isConnected) return;
+    if (!ROOT || !ROOT.isConnected || D.telaCheia) return;
     var rb = ROOT.getBoundingClientRect(), a = ROOT.parentElement, guard = 0;
     while (a && a !== document.body && a !== document.documentElement && guard++ < 12) {
       var cs = window.getComputedStyle(a), ab = a.getBoundingClientRect();
@@ -310,6 +310,8 @@ function reportHeight() {
   fitHost();
   try { window.parent && window.parent !== window && window.parent.postMessage({ type: 'dash-height', height: document.documentElement.scrollHeight }, '*'); } catch (e) {}
 }
+/* Construtores de página reaplicam a altura do bloco depois do carregamento: reajusta por alguns segundos */
+(function () { try { var n = 0, iv = setInterval(function () { fitHost(); if (++n > 30) clearInterval(iv); }, 700); window.addEventListener('load', function () { setTimeout(fitHost, 100); }); } catch (e) {} })();
 (function () { try { if (window.ResizeObserver && ROOT) { var t; new ResizeObserver(function () { clearTimeout(t); t = setTimeout(fitHost, 60); }).observe(ROOT); } } catch (e) {} })();
 
 /* ============================== CSV ============================== */
@@ -1199,6 +1201,8 @@ function hasSocialSource() { return (D.fontes || []).some(function (f) { return 
 
 function shell() {
   ROOT.classList.add('dz'); if (CLARO) ROOT.classList.add('claro');
+  /* DASH.telaCheia: o painel ocupa a janela inteira e rola por conta própria. Imune à altura fixa do bloco do construtor de páginas. */
+  if (D.telaCheia) { ROOT.classList.add('full'); try { if (ROOT.parentNode !== document.body) document.body.appendChild(ROOT); } catch (e) {} try { document.documentElement.style.setProperty('overflow', 'hidden', 'important'); document.body.style.setProperty('overflow', 'hidden', 'important'); } catch (e) {} }
   var initial = String(D.cliente || 'D').trim().charAt(0).toUpperCase();
   var logo = D.logo ? '<div class="logo img"><img src="' + esc(D.logo) + '" alt="' + esc(D.cliente || '') + '"></div>' : '<div class="logo">' + esc(initial) + '</div>';
   ROOT.innerHTML =
