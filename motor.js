@@ -6,7 +6,7 @@
 (function () {
 'use strict';
 
-var VERSION = '1.16.1';
+var VERSION = '1.17.0';
 var D = window.DASH || {};
 var ROOT = document.getElementById(D.elemento || 'dash');
 if (!ROOT) return;
@@ -281,9 +281,36 @@ container-type:inline-size;max-width:1120px;margin:0 auto;background:var(--bg);c
   st.textContent = css;
 }
 
+/* Altura: construtores de página (GreatPages etc.) dão ao bloco de HTML uma altura fixa e cortam o resto.
+   fitHost() faz o bloco e os contêineres acima dele crescerem (e encolherem) junto com o painel;
+   dentro de iframe, ajusta o iframe (mesma origem) e avisa a página-mãe por postMessage. */
+function fitHost() {
+  try {
+    if (!ROOT || !ROOT.isConnected) return;
+    var rb = ROOT.getBoundingClientRect(), a = ROOT.parentElement, guard = 0;
+    while (a && a !== document.body && a !== document.documentElement && guard++ < 12) {
+      var cs = window.getComputedStyle(a), ab = a.getBoundingClientRect();
+      var pad = (parseFloat(cs.paddingBottom) || 0) + (parseFloat(cs.borderBottomWidth) || 0);
+      var need = Math.ceil(rb.bottom - ab.top + pad);
+      var cortando = cs.overflow !== 'visible' || cs.overflowY !== 'visible' || a._dzFit || ab.height < need - 1;
+      if (cortando && (a._dzFit || ab.height < need - 1)) {
+        a._dzFit = 1;
+        a.style.setProperty('height', need + 'px', 'important');
+        a.style.setProperty('min-height', need + 'px', 'important');
+        a.style.setProperty('max-height', 'none', 'important');
+        a.style.setProperty('overflow', 'visible', 'important');
+      }
+      a = a.parentElement;
+    }
+    if (document.body) { document.body.style.setProperty('overflow-y', 'visible', 'important'); }
+    if (window.frameElement) { try { window.frameElement.style.height = document.documentElement.scrollHeight + 'px'; } catch (e) {} }
+  } catch (e) {}
+}
 function reportHeight() {
+  fitHost();
   try { window.parent && window.parent !== window && window.parent.postMessage({ type: 'dash-height', height: document.documentElement.scrollHeight }, '*'); } catch (e) {}
 }
+(function () { try { if (window.ResizeObserver && ROOT) { var t; new ResizeObserver(function () { clearTimeout(t); t = setTimeout(fitHost, 60); }).observe(ROOT); } } catch (e) {} })();
 
 /* ============================== CSV ============================== */
 function detectDelim(text) {
