@@ -6,7 +6,7 @@
 (function () {
 'use strict';
 
-var VERSION = '1.21.0';
+var VERSION = '1.22.0';
 var D = window.DASH || {};
 var ROOT = document.getElementById(D.elemento || 'dash');
 if (!ROOT) return;
@@ -519,7 +519,7 @@ function classifyCampaigns(rows) {
 
 /* ============================== ESTADO ============================== */
 var STATE = {
-  sources: [], rows: [], crm: [], gconv: [], social: [], has: {}, hasSoc: {}, socRedes: {}, camp: {},
+  sources: [], rows: [], crm: [], deals: [], gconv: [], social: [], has: {}, hasSoc: {}, socRedes: {}, camp: {},
   preset: store.get('preset', 'mtd'), from: null, to: null, incToday: false, cmp: 'prev', cFrom: null, cTo: null,
   plat: 'all', acct: 'all', chartMetric: 'spend', sort: { col: 'spendNow', dir: -1 },
   loadedAt: null
@@ -766,9 +766,60 @@ function followersGain(rede, from, to) {
 }
 function hasSocial() { return STATE.social.length > 0; }
 
+
+/* ============================== NEGÓCIOS (CRM com etapas, ex: Agendor) ============================== */
+/* DASH.negocios = { etapas: [ {id:'sql', nome:'Oportunidades (SQL)', termos:['oportunidade']}, {id:'proposta', nome:'Propostas em andamento', termos:['proposta']},
+     {id:'negociacao', nome:'Em negociação', termos:['negocia']}, {id:'fechamento', nome:'Fechamento', termos:['fechamento'], venda:true} ], aviso:'texto opcional' }
+   + uma fonte { tipo:'negocios', url, colunaEtapa, colunaStatus, colunaValor, colunaData }.
+   O funil é cumulativo: um negócio em "Em negociação" já passou por Oportunidade e Proposta. Perdido conta nas etapas que alcançou
+   (menos na etapa de venda). Etapa que não casa com nenhuma (ex: "Qualificado") fica como negócio conhecido, antes da 1ª etapa. */
+function negEtapas() {
+  var c = D.negocios; if (!c || !c.etapas) return [];
+  return c.etapas.map(function (e, i) { return { id: e.id, nome: e.nome, termos: (e.termos || []).map(norm), venda: !!e.venda, rank: i + 1 }; });
+}
+function negOn() { return negEtapas().length > 0 && STATE.sources.some(function (x) { return x.tipo === 'negocios'; }); }
+function processDeals(src, text) {
+  var st = src.status, rows = csvRows(text, detectDelim(text));
+  if (!rows.length) { st.error = L('Planilha vazia.', 'Planilla vacía.'); return []; }
+  var h = findHeaderRow(rows), header = rows[h], normed = header.map(norm);
+  function col(name, re) { if (name) { var i = normed.indexOf(norm(name)); if (i > -1) return i; } return normed.findIndex(function (x) { return re.test(x); }); }
+  var iDate = col(src.colunaData, /data de atualizacao|atualizacao|updated/), iIn = col(src.colunaEntrada, /data de entrada/),
+      iEt = col(src.colunaEtapa, /^etapa/), iSt = col(src.colunaStatus, /^status/), iVal = col(src.colunaValor, /^valor|^value|^amount/),
+      iId = col(src.colunaId, /id do negocio|^id$|deal id/), iNm = col(src.colunaNome, /nome do negocio|^nome|^negocio/),
+      iCp = col(src.colunaCampanha, /^campanha|^campaign/), iPl = col(src.colunaPlataforma, /^plataforma|^platform/);
+  st.headers = header; st.headerRow = h;
+  if (iEt < 0) { st.error = L('Coluna de etapa não encontrada.', 'No se encontró la columna de etapa.'); return []; }
+  if (iDate < 0 && iIn < 0) { st.error = L('Nenhuma coluna de data encontrada.', 'No se encontró columna de fecha.'); return []; }
+  st.map = { etapa: iEt, status: iSt > -1 ? iSt : undefined, valor: iVal > -1 ? iVal : undefined, data: iDate > -1 ? iDate : iIn };
+  var smp = []; if (iVal > -1) pickSamples(rows.slice(h + 1), iVal, smp);
+  var num = makeNum(src.decimal === 'comma' || src.decimal === 'dot' ? src.decimal : detectLocale(smp));
+  var E = negEtapas(), byKey = {};
+  rows.slice(h + 1).forEach(function (r) {
+    var et = norm(r[iEt] || ''); if (!et) return;
+    var date = parseDate(iDate > -1 ? r[iDate] : null) || parseDate(iIn > -1 ? r[iIn] : null); if (!date) return;
+    var rank = 0; for (var i = E.length - 1; i >= 0; i--) if (E[i].termos.some(function (t) { return t && et.indexOf(t) > -1; })) { rank = E[i].rank; break; }
+    var sts = iSt > -1 ? norm(r[iSt] || '') : '';
+    var key = (iId > -1 && r[iId] ? 'id:' + String(r[iId]).replace(/\.0$/, '') : 'nm:' + norm(iNm > -1 ? r[iNm] : '')) ;
+    if (key === 'nm:') return;
+    var d = { date: date, rank: rank, etapa: String(r[iEt] || '').trim(), lost: /perdid|lost/.test(sts), value: iVal > -1 ? num(r[iVal]) : 0, utm: iCp > -1 && !valorVazio(r[iCp]) ? String(r[iCp]).trim() : '', plat: iPl > -1 ? String(r[iPl] || '').trim() : '' };
+    if (!byKey[key] || d.date >= byKey[key].date) byKey[key] = d;   // linha mais recente de cada negócio
+  });
+  var out = Object.keys(byKey).map(function (k) { return byKey[k]; });
+  st.rows = out.length; st.hasValue = iVal > -1 && out.some(function (x) { return x.value > 0; });
+  return out;
+}
+function dealsIn(from, to, camp, nomeCamp) {
+  return STATE.deals.filter(function (d) {
+    if (!inRange(d.date, from, to)) return false;
+    if (!camp) return true;
+    var u = norm(d.utm || ''); return !!u && !!nomeCamp && (u === nomeCamp || u.indexOf(nomeCamp) > -1 || nomeCamp.indexOf(u) > -1);
+  });
+}
+function dealsAtStage(list, e) { return list.filter(function (d) { return d.rank >= e.rank && !(e.venda && d.lost); }); }
+
 /* ============================== CARREGAMENTO ============================== */
 function initSources() {
-  STATE.sources = (D.fontes || []).map(function (f, i) {
+  STATE.sources = (D.fontes || []).filter(function (f) { return f.url || f.tipo !== 'negocios'; }).map(function (f, i) {
     var tipo = f.tipo || (f.plataforma ? 'midia' : 'crm');
     return Object.assign({}, f, { id: 'f' + i, tipo: tipo, status: {} });
   });
@@ -778,7 +829,7 @@ function fetchText(url) {
   return fetch(u, { cache: 'no-store' }).then(function (r) { if (!r.ok) throw new Error('HTTP ' + r.status); return r.text(); });
 }
 function loadAll() {
-  STATE.rows = []; STATE.crm = []; STATE.gconv = []; STATE.social = []; STATE.has = {}; STATE.hasSoc = {}; STATE.socRedes = {};
+  STATE.rows = []; STATE.crm = []; STATE.deals = []; STATE.gconv = []; STATE.social = []; STATE.has = {}; STATE.hasSoc = {}; STATE.socRedes = {};
   return Promise.all(STATE.sources.map(function (src) {
     src.status = {};
     var pasted = store.get('paste_' + src.id, '');
@@ -787,6 +838,7 @@ function loadAll() {
       if (src.tipo === 'midia') STATE.rows = STATE.rows.concat(processMedia(src, text));
       else if (src.tipo === 'conversoes_google') STATE.gconv = STATE.gconv.concat(processGConv(src, text));
       else if (src.tipo === 'social' || src.tipo === 'engajamento') STATE.social = STATE.social.concat(processSocial(src, text));
+      else if (src.tipo === 'negocios') STATE.deals = STATE.deals.concat(processDeals(src, text));
       else STATE.crm = STATE.crm.concat(processCRM(src, text));
       src.status.ok = !src.status.error;
     }).catch(function (e) { src.status.ok = false; src.status.error = L('Não foi possível ler a planilha publicada: ', 'No se pudo leer la planilla publicada: ') + e.message; });
@@ -937,7 +989,7 @@ function buildFunnel(f, per, camp) {
   var crmCur = { n: cc.length, qual: cc.filter(function (x) { return x.qual; }).length, sale: cc.filter(function (x) { return x.sale; }).length, value: cc.reduce(function (a, x) { return a + x.value; }, 0) };
   var crmPrev = { n: cp.length, qual: cp.filter(function (x) { return x.qual; }).length, sale: cp.filter(function (x) { return x.sale; }).length, value: cp.reduce(function (a, x) { return a + x.value; }, 0) };
   var useLpv = STATE.has.lpv && cur.lpv + prev.lpv > 0 && (isSale(f) || f === 'trafego' || (f === 'cadastro' && cur.lpv > 0));
-  var S = [];
+  var S = [], neg = {};
   function st(key, label, c, p, from, bench, extra) { S.push(Object.assign({ key: key, label: label, cur: c, prev: p, from: from, bench: bench || null }, extra || {})); }
   st('impressions', L('Aparições do anúncio', 'Apariciones del anuncio'), cur.impressions, prev.impressions, null);
   st('clicks', L('Cliques', 'Clics'), cur.clicks, prev.clicks, 'impressions', f === 'outros' ? null : BENCH.ctr, { rateKey: 'ctr' });
@@ -974,7 +1026,15 @@ function buildFunnel(f, per, camp) {
     if (crmStatus) {
       var fonteQual = STATE.sources.filter(function (x) { return x.tipo === 'crm' && x.status && x.status.etapa; })[0];
       st('qual', L('Qualificados', 'Calificados') + (regraQual ? nota(L('Critério da empresa: ', 'Criterio de la empresa: ') + esc(regraQual) + '.') : '') + (fonteQual ? nota(L('Os qualificados vêm de uma lista própria (', 'Los calificados vienen de una lista propia (') + esc(fonteQual.nome || fonteQual.etapa) + L('), separada da lista de cadastros. Se um contato qualificado não estiver também na lista de cadastros, a taxa de passagem entre as duas etapas fica subestimada.', '), separada de la lista de registros. Si un contacto calificado no está también en la lista de registros, la tasa de paso entre las dos etapas queda subestimada.')) : ''), crmCur.qual, crmPrev.qual, qFrom, BENCH.qualRate, { rateKey: 'qual' });
-      if (crmSales) st('sale', (simples ? L('Vendas', 'Ventas') : L('Compraram', 'Compraron')), crmCur.sale, crmPrev.sale, 'qual', BENCH.saleRate, { rateKey: 'sale', sale: true });
+      if (negOn()) {
+        var nameC = camp && STATE.camp[camp] ? norm(camp.split('||')[2] || '') : '', dc = dealsIn(per.from, per.to, camp, nameC), dp = dealsIn(per.pFrom, per.pTo, camp, nameC), pk = null;
+        negEtapas().forEach(function (e, i) {
+          var a = dealsAtStage(dc, e), b = dealsAtStage(dp, e);
+          neg[e.id] = { cur: a.length, prev: b.length, value: a.reduce(function (x, y) { return x + y.value; }, 0) };
+          st(e.id, e.nome + (i === 0 && D.negocios.aviso ? nota(D.negocios.aviso) : ''), a.length, b.length, pk, null, { noInsight: true, sale: !!e.venda });
+          pk = e.id;
+        });
+      } else if (crmSales) st('sale', (simples ? L('Vendas', 'Ventas') : L('Compraram', 'Compraron')), crmCur.sale, crmPrev.sale, 'qual', BENCH.saleRate, { rateKey: 'sale', sale: true });
       else st('sale', (simples ? L('Vendas', 'Ventas') : L('Compraram', 'Compraron')), null, null, 'qual', null, { missing: 'sale' });
     } else {
       st('qual', L('Qualificados', 'Calificados'), null, null, qFrom, null, { missing: 'qual' });
@@ -1009,7 +1069,7 @@ function buildFunnel(f, per, camp) {
   if (crmStatus && crmCur.sale + crmPrev.sale > 0) level = 4;
   var salesReal = isSale(f) ? cur.purchases : (crmStatus ? crmCur.sale : null);
   var revenueReal = isSale(f) ? (cur.revenue || null) : (crmStatus && crmCur.value ? crmCur.value : null);
-  return { f: f, acomp: acomp, cur: cur, prev: prev, stages: S, by: byKey, level: level, crmSrc: crmSrc, crmStatus: crmStatus, crmCur: crmCur, crmPrev: crmPrev, resKey: resKey, salesReal: salesReal, revenueReal: revenueReal };
+  return { f: f, neg: neg, acomp: acomp, cur: cur, prev: prev, stages: S, by: byKey, level: level, crmSrc: crmSrc, crmStatus: crmStatus, crmCur: crmCur, crmPrev: crmPrev, resKey: resKey, salesReal: salesReal, revenueReal: revenueReal };
 }
 
 /* ============================== RECOMENDAÇÕES POR ETAPA ============================== */
@@ -1038,7 +1098,7 @@ function insights(per) {
     // 1) maior gargalo: etapa cuja taxa abaixo da referência mais custa em resultado final
     var best = null;
     F.stages.forEach(function (s) {
-      if (s.rate == null || s.missing || !finalStage) return;
+      if (s.rate == null || s.missing || s.noInsight || !finalStage) return;
       var minBase = s.key === 'clicks' ? 2000 : 30;
       if ((s.base || 0) < minBase) return;
       var refs = [];
@@ -1061,7 +1121,7 @@ function insights(per) {
     }
     // 2) variações relevantes etapa a etapa
     F.stages.forEach(function (s) {
-      if (s.missing || s.rate == null || s.pRate == null || s === (best && best.s)) return;
+      if (s.missing || s.noInsight || s.rate == null || s.pRate == null || s === (best && best.s)) return;
       var minBase = s.key === 'clicks' ? 2000 : 30;
       if ((s.base || 0) < minBase || (s.pBase || 0) < minBase) return;
       var d = (s.rate - s.pRate) / s.pRate;
@@ -1485,6 +1545,7 @@ function renderOverview(per) {
     if (D.qualificacao && D.qualificacao.coluna && (f === 'cadastro' || f === 'whatsapp') && F.crmSrc) {
       /* Com regra de qualificação, o cartão útil é o de qualificados (no lugar de "No comercial" e "Vendas") */
       boxes += kpi(D.qualificacao.rotulo || L('Leads qualificados', 'Leads calificados'), F.crmCur.qual, F.crmPrev.qual, count, false, D.qualificacao.nome ? L('cadastros com ', 'registros con ') + D.qualificacao.nome : '');
+      if (negOn() && F.neg) negEtapas().forEach(function (e, i) { if (F.neg[e.id]) boxes += kpi(e.nome, F.neg[e.id].cur, F.neg[e.id].prev, count, false, i === 0 && D.negocios.aviso ? D.negocios.aviso : ''); });
     } else if (D.comercialAcompanha && (f === 'cadastro' || f === 'whatsapp') && F.crmSrc) {
       boxes += kpi(L('Qualificados', 'Calificados'), F.crmCur.qual, F.crmPrev.qual, count, false, L('contatos qualificados pelo comercial', 'contactos calificados por ventas')) + kpi(L('Vendas', 'Ventas'), F.crmCur.sale, F.crmPrev.sale, count, false, L('registradas pelo comercial', 'registradas por ventas'));
     } else {
@@ -1756,7 +1817,8 @@ function simDefaults(per) {
   var mt = F && isSale(F.f) && F.cur.purchases > 0 ? Math.max(1, Math.round(F.cur.purchases / per.len * 30 * 1.1)) : 10;
   return { funil: f0, verba: vb || Math.round(last30.spend / 100) * 100 || 1000, ticket: tk, margem: 30, meta: mt, metaFat: tk ? mt * tk : 0, metaTipo: 'vendas', hipCad: 5, hipWa: 5, cen: 'R' };
 }
-function vendasLbl(n) { return Math.round(n) === 1 ? L('venda', 'venta') : L('vendas', 'ventas'); }
+var SIM_U = null;   // unidade do simulador: null = venda; {um, varios} = proposta (DASH.simuladorEm)
+function vendasLbl(n) { if (SIM_U) return Math.round(n) === 1 ? SIM_U.um : SIM_U.varios; return Math.round(n) === 1 ? L('venda', 'venta') : L('vendas', 'ventas'); }
 function renderSim(per) {
   var v = $('#v-sim'), fs = simFunnels();
   if (!fs.length) { v.innerHTML = '<div class="card empty">' + L('Nenhum funil de conversão no filtro atual para simular.', 'Ningún embudo de conversión para simular.') + '</div>'; return; }
@@ -1764,10 +1826,20 @@ function renderSim(per) {
   if (fs.indexOf(sim.funil) < 0) sim.funil = fs[0];
   var f = sim.funil, F = buildFunnel(f, per), SR = scenarioRates(f, per), tax = taxShare(f, per);
   var saleRate, saleReal = false;
+  /* Modo propostas (DASH.simuladorEm = id da etapa de negócios): ainda não há vendas, mas há propostas registradas no CRM.
+     A taxa cadastro→proposta e o valor médio vêm dos dados reais dos últimos 90 dias, no lugar do palpite. */
+  var PM = !isSale(f) && negOn() && D.simuladorEm ? (negEtapas().filter(function (e) { return e.id === D.simuladorEm; })[0] || null) : null, PMwin = null;
+  SIM_U = PM ? { um: L('proposta', 'propuesta'), varios: L('propostas', 'propuestas') } : null;
+  if (PM) {
+    var w0 = addDays(per.to, -89), Fw = buildFunnel(f, { from: w0, to: per.to, pFrom: w0, pTo: per.to }), dw = dealsAtStage(dealsIn(w0, per.to), PM), vals = dw.filter(function (d) { return d.value > 0; });
+    PMwin = { leads: Fw.cur[Fw.resKey] || 0, props: dw.length, avg: vals.length ? vals.reduce(function (a, d) { return a + d.value; }, 0) / vals.length : 0, nVal: vals.length };
+  }
   if (isSale(f)) { saleRate = 1; saleReal = true; }
+  else if (PM && PMwin.leads > 0 && PMwin.props > 0) { saleRate = Math.min(1, PMwin.props / PMwin.leads); saleReal = true; }
   else if (F.crmStatus && F.cur[F.resKey] > 0 && F.crmCur.sale > 0) { saleRate = F.crmCur.sale / F.cur[F.resKey]; saleReal = true; }
   else saleRate = (f === 'cadastro' ? sim.hipCad : sim.hipWa) / 100;
-  var tkReal = isSale(f) && F.cur.purchases > 0 && F.cur.revenue > 0 ? F.cur.revenue / F.cur.purchases : null;
+  var tkReal = PM ? (PMwin.avg || null) : (isSale(f) && F.cur.purchases > 0 && F.cur.revenue > 0 ? F.cur.revenue / F.cur.purchases : null);
+  if (PM) { var stored = store.get('sim', {}); if (tkReal && !stored.ticket) sim.ticket = Math.round(tkReal); if (stored.meta == null && PMwin.props > 0) sim.meta = Math.max(1, Math.round(PMwin.props / 3 * 1.2)); }
   var rn = RNAME(f), rn1 = RNAME(f, false), hipKey = f === 'cadastro' ? 'hipCad' : 'hipWa';
   if (sim.metaTipo === 'fat' && sim.ticket > 0) sim.meta = Math.max(1, Math.round((sim.metaFat || 0) / sim.ticket));
   else if (sim.metaTipo !== 'fat' && sim.ticket > 0) sim.metaFat = Math.round(sim.meta * sim.ticket);
@@ -1784,13 +1856,15 @@ function renderSim(per) {
   var html = goalHTML(per) + '<div class="sec" style="margin-top:26px">' + L('Outra pergunta', 'Otra pregunta') + '</div><div class="card"><h2>🧭 ' + L('E se eu investir um valor por mês?', '¿Y si invierto un monto por mes?') + '</h2><p class="mut">' + L('Responda com os números do seu negócio. O resto vem dos resultados reais das campanhas. Nada do que você mexer aqui altera as campanhas — fica salvo só neste aparelho.', 'Respondé con los números de tu negocio. El resto viene de los resultados reales de las campañas. Nada de lo que muevas acá cambia las campañas — queda guardado solo en este dispositivo.') + '</p>';
   if (fs.length > 1) html += '<div class="seg" data-seg="funil">' + fs.map(function (x) { return '<button data-v="' + x + '" class="' + (x === f ? 'on' : '') + '">' + FNAME(x) + '</button>'; }).join('') + '</div>';
   html += q('verba', '💰 ' + L('Quanto vai investir no mês?', '¿Cuánto vas a invertir en el mes?'), sim.verba, money(sim.verba), L('Total pago às plataformas.', 'Total pagado a las plataformas.'), null, 'money') +
-    q('ticket', '🧾 ' + L('Quanto vale uma venda, em média?', '¿Cuánto vale una venta, en promedio?'), sim.ticket, sim.ticket ? money(sim.ticket) : '—', tkReal ? L('Nas vendas do site no período, a média foi ', 'En las ventas del período, el promedio fue ') + money(tkReal) + '.' : '', null, 'money') +
-    q('margem', '📊 ' + L('De cada 100 vendidos, quanto sobra depois dos custos?', 'De cada 100 vendidos, ¿cuánto queda después de los costos?'), sim.margem, nf(sim.margem, 0) + '%', L('Depois de custos, impostos e comissões. Sem a mídia.', 'Después de costos, impuestos y comisiones. Sin los medios.'), [1, 90, 1]) +
+    q('ticket', '🧾 ' + (PM ? L('Quanto vale uma proposta, em média?', '¿Cuánto vale una propuesta, en promedio?') : L('Quanto vale uma venda, em média?', '¿Cuánto vale una venta, en promedio?')), sim.ticket, sim.ticket ? money(sim.ticket) : '—',
+      PM ? (tkReal ? L('Nas propostas registradas, a média foi ', 'En las propuestas registradas, el promedio fue ') + money(tkReal) + L('. Os valores variam muito, então use uma média.', '. Los valores varían mucho, así que usá un promedio.') : L('Os valores das propostas variam muito: use uma média.', 'Los valores de las propuestas varían mucho: usá un promedio.'))
+         : (tkReal ? L('Nas vendas do site no período, a média foi ', 'En las ventas del período, el promedio fue ') + money(tkReal) + '.' : ''), null, 'money') +
+    (PM ? '' : q('margem', '📊 ' + L('De cada 100 vendidos, quanto sobra depois dos custos?', 'De cada 100 vendidos, ¿cuánto queda después de los costos?'), sim.margem, nf(sim.margem, 0) + '%', L('Depois de custos, impostos e comissões. Sem a mídia.', 'Después de costos, impuestos y comisiones. Sin los medios.'), [1, 90, 1])) +
     (sim.metaTipo === 'fat'
-      ? q('metaFat', '🎯 ' + L('Quanto você quer faturar no mês?', '¿Cuánto querés facturar en el mes?'), sim.metaFat, money(sim.metaFat), sim.ticket ? L('Equivale a ', 'Equivale a ') + count(sim.meta) + ' ' + vendasLbl(sim.meta) + L(' com o ticket acima.', ' con el ticket de arriba.') : L('Informe quanto vale uma venda para converter em vendas.', 'Informá cuánto vale una venta para convertir en ventas.'), null, 'money')
-      : q('meta', '🎯 ' + L('Quantas vendas você quer no mês?', '¿Cuántas ventas querés en el mes?'), sim.meta, count(sim.meta), sim.ticket ? L('Equivale a ', 'Equivale a ') + money(sim.meta * sim.ticket) + L(' de faturamento.', ' de facturación.') : '')) +
-    '<div class="seg" data-seg="metaTipo" style="margin-top:-4px"><button data-v="vendas" class="' + (sim.metaTipo === 'fat' ? '' : 'on') + '">' + L('Definir por vendas', 'Definir por ventas') + '</button><button data-v="fat" class="' + (sim.metaTipo === 'fat' ? 'on' : '') + '">' + L('Definir por faturamento', 'Definir por facturación') + '</button></div>';
-  if (!saleReal) html += q(hipKey, '🤝 ' + L('De cada 100 ', 'De cada 100 ') + rn + L(', quantos viram venda?', ', ¿cuántos se convierten en venta?'), sim[hipKey], nf(sim[hipKey], sim[hipKey] % 1 ? 1 : 0) + ' <span class="tag hip">' + L('palpite', 'estimación') + '</span>', L('Palpite: ninguém registra isso hoje.', 'Estimación: nadie lo registra hoy.'), [0.5, 40, 0.5]);
+      ? q('metaFat', '🎯 ' + L('Quanto você quer faturar no mês?', '¿Cuánto querés facturar en el mes?'), sim.metaFat, money(sim.metaFat), sim.ticket ? L('Equivale a ', 'Equivale a ') + count(sim.meta) + ' ' + vendasLbl(sim.meta) + L(' com o ticket acima.', ' con el ticket de arriba.') : (PM ? L('Informe quanto vale uma proposta para converter em propostas.', 'Informá cuánto vale una propuesta para convertir en propuestas.') : L('Informe quanto vale uma venda para converter em vendas.', 'Informá cuánto vale una venta para convertir en ventas.')), null, 'money')
+      : q('meta', '🎯 ' + (PM ? L('Quantas propostas você quer no mês?', '¿Cuántas propuestas querés en el mes?') : L('Quantas vendas você quer no mês?', '¿Cuántas ventas querés en el mes?')), sim.meta, count(sim.meta), sim.ticket ? L('Equivale a ', 'Equivale a ') + money(sim.meta * sim.ticket) + L(' de faturamento.', ' de facturación.') : '')) +
+    '<div class="seg" data-seg="metaTipo" style="margin-top:-4px"><button data-v="vendas" class="' + (sim.metaTipo === 'fat' ? '' : 'on') + '">' + (PM ? L('Definir por propostas', 'Definir por propuestas') : L('Definir por vendas', 'Definir por ventas')) + '</button><button data-v="fat" class="' + (sim.metaTipo === 'fat' ? 'on' : '') + '">' + L('Definir por faturamento', 'Definir por facturación') + '</button></div>';
+  if (!saleReal) html += q(hipKey, '🤝 ' + L('De cada 100 ', 'De cada 100 ') + rn + (PM ? L(', quantas viram proposta?', ', ¿cuántas se convierten en propuesta?') : L(', quantos viram venda?', ', ¿cuántos se convierten en venta?')), sim[hipKey], nf(sim[hipKey], sim[hipKey] % 1 ? 1 : 0) + ' <span class="tag hip">' + L('palpite', 'estimación') + '</span>', L('Palpite: ninguém registra isso hoje.', 'Estimación: nadie lo registra hoy.'), [0.5, 40, 0.5]);
   html += '</div>';
 
   // O caminho do dinheiro
@@ -1818,10 +1892,13 @@ function renderSim(per) {
     fstep('👀', L('Os anúncios aparecem', 'Los anuncios aparecen'), money(scen.cpm) + L(' a cada mil', ' cada mil'), nf(X.impr, 0) + L(' vezes', ' veces'), '', cenNote('cpm', false)) +
     fstep('👆', L('Pessoas clicam', 'Personas hacen clic'), per100(scen.ctr) + L(' de cada 100 que veem', ' de cada 100 que ven'), nf(X.clicks, 0), '', cenNote('ctr', true)) +
     fstep(f === 'whatsapp' ? '💬' : isSale(f) ? '🛒' : '📝', cap(rn), per100(scen.c2r) + L(' de cada 100 que clicam', ' de cada 100 que hacen clic'), nf(X.res, 0), chip(true), cenNote('c2r', true)) +
-    (!isSale(f) ? fstep('🤝', L('Viram venda', 'Se convierten en venta'), per100(saleRate) + L(' de cada 100 ', ' de cada 100 ') + rn, nf(X.sales, 0), chip(saleReal)) : '') +
-    fstep('💵', L('Faturamento', 'Facturación'), sim.ticket ? nf(X.sales, 0) + ' × ' + money(sim.ticket) : L('informe quanto vale uma venda', 'informá cuánto vale una venta'), money(X.rev)) + '</div>';
-  var vendaW = function (n) { return plural(n, L('venda', 'venta'), L('vendas', 'ventas')); };
-  if (X.sales < 1 && X.resPerSale) {
+    (!isSale(f) ? fstep('🤝', PM ? L('Viram proposta', 'Se convierten en propuesta') : L('Viram venda', 'Se convierten en venta'), per100(saleRate) + L(' de cada 100 ', ' de cada 100 ') + rn, nf(X.sales, 0), chip(saleReal)) : '') +
+    fstep('💵', L('Faturamento', 'Facturación'), sim.ticket ? nf(X.sales, 0) + ' × ' + money(sim.ticket) : (PM ? L('informe quanto vale uma proposta', 'informá cuánto vale una propuesta') : L('informe quanto vale uma venda', 'informá cuánto vale una venta')), money(X.rev), PM ? ' <span class="tag hip">' + L('em propostas', 'en propuestas') + '</span>' : '', PM ? L('Valor das propostas, não de vendas fechadas.', 'Valor de las propuestas, no de ventas cerradas.') : '') + '</div>';
+  var vendaW = function (n) { return plural(n, vendasLbl(1), vendasLbl(2)); };
+  if (PM) {
+    html += '<div class="verdict neu"><div class="big">' + L('Cerca de ', 'Cerca de ') + vendaW(Math.round(X.sales)) + L(' no mês', ' en el mes') + (sim.ticket ? L(', somando ', ', sumando ') + money(X.rev) + L(' em propostas', ' en propuestas') : '') + '</div>' +
+      L('Investindo ', 'Invirtiendo ') + '<b>' + money(sim.verba) + '</b>' + L(', o ritmo atual gera uns ', ', el ritmo actual genera unos ') + '<b>' + plural(X.res, rn1, rn) + '</b>' + L(' e cada ', ' y cada ') + vendasLbl(1) + L(' pede ~', ' pide ~') + (X.resPerSale ? plural(X.resPerSale, rn1, rn) + ' (' + money(X.costPerSale) + ' ' + L('de investimento', 'de inversión') + ')' : '—') + '. ' + L('É valor em proposta, não venda fechada.', 'Es valor en propuesta, no venta cerrada.') + '</div>';
+  } else if (X.sales < 1 && X.resPerSale) {
     // Menos de 1 venda: explica o que falta para a primeira, em vez de mostrar "0,3 vendas"
     var falta = Math.max(X.resPerSale - X.res, 0);
     html += '<div class="verdict bad"><div class="big">' + L('Menos de 1 venda prevista', 'Menos de 1 venta prevista') + '</div>' +
@@ -1837,20 +1914,21 @@ function renderSim(per) {
       L('Para empatar: ', 'Para empatar: ') + '<b>' + vendaW(X.breakEvenSales) + '</b>' + L(' no mês. Neste cenário: ', ' en el mes. En este escenario: ') + '<b>' + vendaW(X.sales) + '</b>.' +
       (!isSale(f) && X.resPerSale ? '<br><small class="mut">' + L('Cada venda precisa de ~', 'Cada venta necesita ~') + plural(X.resPerSale, rn1, rn) + ' (' + money(X.costPerSale) + ').</small>' : '') + '</div>';
   }
-  if (!saleReal) html += '<div class="note" style="margin-top:12px">' + L('Vendas são um <b>palpite</b>: ninguém registra quantos ', 'Las ventas son una <b>estimación</b>: nadie registra cuántos ') + rn + L(' compram. ', ' compran. ') + '<a href="#" data-go="funnels" style="color:var(--ac)">' + L('Entenda por que isso importa →', 'Entendé por qué importa →') + '</a></div>';
-  html += '<details><summary>' + L('Ver os três cenários lado a lado', 'Ver los tres escenarios lado a lado') + '</summary><div style="margin-top:10px">' + scenTable(SR, sim, saleRate, tax, saleReal, rn, rn1, f) + '</div></details></div>';
+  if (PM) html += '<div class="note" style="margin-top:12px">' + L('<b>Estimativa com base em dados reais</b>: ', '<b>Estimación con base en datos reales</b>: ') + (saleReal ? PMwin.props + L(' propostas para ', ' propuestas para ') + count(PMwin.leads) + ' ' + rn + L(' nos últimos 90 dias (', ' en los últimos 90 días (') + per100(saleRate) + L(' de cada 100).', ' de cada 100).') : L('ainda não há propostas suficientes no período para calcular a taxa; use o campo acima.', 'todavía no hay propuestas suficientes en el período para calcular la tasa; usá el campo de arriba.')) + (D.negocios && D.negocios.aviso ? ' ' + D.negocios.aviso : '') + '</div>';
+  else if (!saleReal) html += '<div class="note" style="margin-top:12px">' + L('Vendas são um <b>palpite</b>: ninguém registra quantos ', 'Las ventas son una <b>estimación</b>: nadie registra cuántos ') + rn + L(' compram. ', ' compran. ') + '<a href="#" data-go="funnels" style="color:var(--ac)">' + L('Entenda por que isso importa →', 'Entendé por qué importa →') + '</a></div>';
+  html += '<details><summary>' + L('Ver os três cenários lado a lado', 'Ver los tres escenarios lado a lado') + '</summary><div style="margin-top:10px">' + scenTable(SR, sim, saleRate, tax, saleReal, rn, rn1, f, !!PM) + '</div></details></div>';
 
   // Da meta para a verba
   var RV = reverse(SR.R, sim, saleRate, tax);
-  html += '<div class="card"><h2>🎯 ' + L('Para vender ', 'Para vender ') + count(sim.meta) + L(' no mês', ' en el mes') + (saleReal ? '' : nota(L('Esta conta usa o palpite de ', 'Esta cuenta usa la estimación de ') + nf(saleRate * 100, saleRate * 100 % 1 ? 1 : 0) + L(' venda(s) a cada 100 ', ' venta(s) cada 100 ') + RNAME(f) + L('. Enquanto o comercial não registrar quem comprou, ela é um exercício, não uma previsão.', '. Mientras ventas no registre quién compró, es un ejercicio, no una previsión.'))) + '</h2><p class="hero" style="font-size:15px">' + L('Com o desempenho atual, seria preciso investir cerca de ', 'Con el rendimiento actual, habría que invertir cerca de ') + '<b>' + money(RV.gross) + '</b>' + L(', gerando uns ', ', generando unos ') + '<b>' + plural(RV.res, rn1, rn) + '</b>.' +
+  html += '<div class="card"><h2>🎯 ' + (PM ? L('Para fazer ', 'Para hacer ') + count(sim.meta) + ' ' + vendasLbl(sim.meta) : L('Para vender ', 'Para vender ') + count(sim.meta)) + L(' no mês', ' en el mes') + (saleReal ? '' : nota(L('Esta conta usa o palpite de ', 'Esta cuenta usa la estimación de ') + nf(saleRate * 100, saleRate * 100 % 1 ? 1 : 0) + L(' venda(s) a cada 100 ', ' venta(s) cada 100 ') + RNAME(f) + L('. Enquanto o comercial não registrar quem comprou, ela é um exercício, não uma previsão.', '. Mientras ventas no registre quién compró, es un ejercicio, no una previsión.'))) + '</h2><p class="hero" style="font-size:15px">' + L('Com o desempenho atual, seria preciso investir cerca de ', 'Con el rendimiento actual, habría que invertir cerca de ') + '<b>' + money(RV.gross) + '</b>' + L(', gerando uns ', ', generando unos ') + '<b>' + plural(RV.res, rn1, rn) + '</b>.' +
     (sim.verba > 0 ? ' ' + L('É ', 'Es ') + '<b>' + nf(RV.gross / sim.verba, 1) + 'x</b>' + L(' o valor que você colocou acima.', ' el valor que pusiste arriba.') : '') + '</p>' +
-    (RV.profit != null ? '<p class="' + (RV.profit >= 0 ? 'up' : 'down') + '" style="margin:0">' + (RV.profit >= 0 ? L('Nesse volume, o investimento se paga, com lucro de ', 'En ese volumen, la inversión se paga, con ganancia de ') + money(RV.profit) + '.' : L('Nesse volume, o investimento ainda não se paga (faltariam ', 'En ese volumen, la inversión todavía no se paga (faltarían ') + money(-RV.profit) + ').') + '</p>' : '') + '</div>';
+    (!PM && RV.profit != null ? '<p class="' + (RV.profit >= 0 ? 'up' : 'down') + '" style="margin:0">' + (RV.profit >= 0 ? L('Nesse volume, o investimento se paga, com lucro de ', 'En ese volumen, la inversión se paga, con ganancia de ') + money(RV.profit) + '.' : L('Nesse volume, o investimento ainda não se paga (faltariam ', 'En ese volumen, la inversión todavía no se paga (faltarían ') + money(-RV.profit) + ').') + '</p>' : '') + '</div>';
 
   // Ritmo da meta
   var ms = monthStart(todayISO()), me = monthEnd(ms), end = STATE.incToday ? todayISO() : addDays(todayISO(), -1);
   if (end >= ms) {
     var mtd = buildFunnel(f, { from: ms, to: end, pFrom: ms, pTo: end }), days = daysBetween(ms, end) + 1, left = daysBetween(end, me);
-    var done = Math.round(isSale(f) ? mtd.cur.purchases : (saleReal && mtd.crmStatus ? mtd.crmCur.sale : mtd.cur[mtd.resKey] * saleRate));
+    var done = Math.round(PM ? dealsAtStage(dealsIn(ms, end), PM).length : isSale(f) ? mtd.cur.purchases : (saleReal && mtd.crmStatus ? mtd.crmCur.sale : mtd.cur[mtd.resKey] * saleRate));
     var pace = done / days, proj = done + pace * left, pct = sim.meta > 0 ? Math.min(done / sim.meta, 1) : 0, pp = sim.meta > 0 ? Math.min(Math.max(proj - done, 0) / sim.meta, 1 - pct) : 0;
     /* Sem registro de venda, "vendas" aqui é resultado × palpite. O número não
        pode aparecer com a mesma cara de um número medido: quem lê tem que saber
@@ -1862,22 +1940,22 @@ function renderSim(per) {
     html += '<div class="card"><h2>📅 ' + L('Como está o mês', 'Cómo va el mes') + (saleReal ? '' : ' <span class="tag hip">' + L('estimativa, não medição', 'estimación, no medición') + '</span>') + ntEst + '</h2>' +
       '<div class="paceBar"><span style="width:' + (pct * 100) + '%;background:var(--ac)"></span><span style="width:' + (pp * 100) + '%;background:color-mix(in srgb,var(--ac) 35%,transparent)"></span></div>' +
       '<p style="margin:0">' + '<b>' + nf(done, 0) + '</b> ' + (saleReal ? L('de ', 'de ') + vendaW(sim.meta) : rotulo) + L(' até agora. No ritmo atual, fecha com ~', ' hasta ahora. Al ritmo actual, cierra con ~') + '<b class="' + (proj >= sim.meta ? 'up' : 'down') + '">' + nf(Math.round(proj), 0) + '</b>' +
-      (left > 0 && proj < sim.meta ? L('. Para bater a meta: ', '. Para llegar a la meta: ') + '<b>' + perDayTxt(Math.max(sim.meta - done, 0) / left, L('venda', 'venta'), L('vendas', 'ventas')) + '</b>.' : '.') + '</p>' +
+      (left > 0 && proj < sim.meta ? L('. Para bater a meta: ', '. Para llegar a la meta: ') + '<b>' + perDayTxt(Math.max(sim.meta - done, 0) / left, vendasLbl(1), vendasLbl(2)) + '</b>.' : '.') + '</p>' +
       (saleReal ? '' : '<p class="mut" style="font-size:12.5px;margin:10px 0 0">' + L('Base medida no mês: ', 'Base medida en el mes: ') + '<b style="color:var(--tx)">' + count(baseMtd) + ' ' + RNAME(f) + '</b>.</p>') + '</div>';
   }
   v.innerHTML = html;
   bindSim(v, per);
   bindGoal(v, per);
 }
-function scenTable(SR, sim, saleRate, tax, saleReal, rn, rn1, f) {
+function scenTable(SR, sim, saleRate, tax, saleReal, rn, rn1, f, pm) {
   var P = project(SR.P, sim, saleRate, tax), R = project(SR.R, sim, saleRate, tax), O = project(SR.O, sim, saleRate, tax);
   function row(label, a, b, c, fmt) { return '<tr><td>' + label + '</td><td>' + fmt(a) + '</td><td>' + fmt(b) + '</td><td>' + fmt(c) + '</td></tr>'; }
   return tableWrap('<table><thead><tr><th></th><th>' + L('Cauteloso', 'Cauteloso') + '</th><th>' + L('Provável', 'Probable') + '</th><th>' + L('Otimista', 'Optimista') + '</th></tr></thead><tbody>' +
     row(L('Custo por mil aparições', 'Costo por mil apariciones'), SR.P.cpm, SR.R.cpm, SR.O.cpm, money) + row(L('Taxa de clique', 'Tasa de clic'), SR.P.ctr, SR.R.ctr, SR.O.ctr, pctf) +
     row(L('Clique → ', 'Clic → ') + rn1, SR.P.c2r, SR.R.c2r, SR.O.c2r, pctf) + row(L('Aparições', 'Apariciones'), P.impr, R.impr, O.impr, count) + row(L('Cliques', 'Clics'), P.clicks, R.clicks, O.clicks, count) +
-    row(cap(rn), P.res, R.res, O.res, count) + row(L('Custo por ', 'Costo por ') + rn1, P.cpr, R.cpr, O.cpr, money) + row(L('Vendas', 'Ventas'), P.sales, R.sales, O.sales, count) +
-    row(L('Faturamento', 'Facturación'), P.rev, R.rev, O.rev, money) + row(L('Custo por venda', 'Costo por venta'), P.cac, R.cac, O.cac, money) + row('ROAS', P.roas, R.roas, O.roas, xf) +
-    row(L('Lucro', 'Ganancia'), P.profit, R.profit, O.profit, money) + '</tbody></table>');
+    row(cap(rn), P.res, R.res, O.res, count) + row(L('Custo por ', 'Costo por ') + rn1, P.cpr, R.cpr, O.cpr, money) + row(pm ? L('Propostas', 'Propuestas') : L('Vendas', 'Ventas'), P.sales, R.sales, O.sales, count) +
+    row(L('Faturamento', 'Facturación'), P.rev, R.rev, O.rev, money) + row(pm ? L('Custo por proposta', 'Costo por propuesta') : L('Custo por venda', 'Costo por venta'), P.cac, R.cac, O.cac, money) + (pm ? '' : row('ROAS', P.roas, R.roas, O.roas, xf) +
+    row(L('Lucro', 'Ganancia'), P.profit, R.profit, O.profit, money)) + '</tbody></table>');
 }
 function simParse(str) {
   var s = String(str == null ? '' : str).replace(/[^\d,.\-]/g, '');
