@@ -6,7 +6,7 @@
 (function () {
 'use strict';
 
-var VERSION = '1.18.0';
+var VERSION = '1.21.0';
 var D = window.DASH || {};
 var ROOT = document.getElementById(D.elemento || 'dash');
 if (!ROOT) return;
@@ -55,6 +55,14 @@ function esc(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, function
 /* Nomes das plataformas de mídia (meta, google, openai). Qualquer outra vira Meta, como antes. */
 var PLAT_NOME = { meta: 'Meta Ads', google: 'Google Ads', openai: 'OpenAI Ads' }, PLAT_CURTO = { meta: 'Meta', google: 'Google', openai: 'OpenAI' };
 function platNome(p) { return PLAT_NOME[p] || 'Meta Ads'; }
+/* Plataforma de uma campanha vinda da UTM do cadastro: procura a campanha de mídia com o mesmo nome */
+function platOfUtm(u) {
+  var n = norm(u || ''); if (!n) return '';
+  var found = {};
+  STATE.rows.forEach(function (r) { var c = norm(r.campaign); if (c && (c === n || c.indexOf(n) > -1 || n.indexOf(c) > -1)) found[r.platform] = 1; });
+  var ks = Object.keys(found);
+  return ks.length === 1 ? platNome(ks[0]) : '';
+}
 function platCurto(p) { return PLAT_CURTO[p] || 'Meta'; }
 function norm(s) { return String(s == null ? '' : s).normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/\s+/g, ' ').trim(); }
 function $(s, c) { return (c || ROOT).querySelector(s); }
@@ -405,6 +413,12 @@ function findHeaderRow(rows) {
    seiscentos em inglês. Já "4272778.196689775" e "1.234.567,89" não deixam
    dúvida. Por isso a evidência inequívoca vale 4 e a ambígua vale 1: basta um
    punhado de números com muitas casas para decidir o arquivo inteiro. */
+/* Amostra de números para descobrir se a planilha usa vírgula ou ponto decimal. Varre a coluna INTEIRA
+   (só células com separador): planilhas que começam com milhares de linhas zeradas ("0") não dão pista nas primeiras linhas. */
+function pickSamples(body, idx, out) {
+  var n = 0;
+  for (var i = 0; i < body.length && n < 600; i++) { var c = body[i][idx]; if (c && /[.,]/.test(c)) { out.push(c); n++; } }
+}
 function detectLocale(values) {
   var comma = 0, dot = 0;
   values.forEach(function (v) {
@@ -521,7 +535,7 @@ function processMedia(src, text) {
   var miss = ['date', 'campaign', 'spend'].filter(function (f) { return map[f] == null; });
   if (miss.length) { st.error = L('Colunas essenciais não encontradas: ', 'Columnas esenciales no encontradas: ') + miss.join(', '); return []; }
   var body = rows.slice(h + 1), sample = [];
-  NUM_FIELDS.forEach(function (f) { if (map[f] != null) body.slice(0, 300).forEach(function (r) { if (r[map[f]]) sample.push(r[map[f]]); }); });
+  NUM_FIELDS.forEach(function (f) { if (map[f] != null) pickSamples(body, map[f], sample); });
   st.locale = src.decimal || detectLocale(sample);
   var num = makeNum(st.locale), out = [], seen = {}, dup = 0, skipped = 0;
   var platform = src.plataforma || 'meta', have = {};
@@ -666,7 +680,7 @@ function processGConv(src, text) {
   var h = findHeaderRow(rows), header = rows[h], map = mapColumns(header, ['date', 'campaign', 'convAction', 'purchases', 'revenue']);
   st.headers = header; st.map = map; st.headerRow = h;
   if (map.date == null || map.convAction == null) { st.error = L('Faltam colunas de data ou ação de conversão.', 'Faltan columnas de fecha o acción de conversión.'); return []; }
-  var body = rows.slice(h + 1), num = makeNum(detectLocale(body.slice(0, 300).map(function (r) { return r[map.purchases]; })));
+  var body = rows.slice(h + 1), num = makeNum(detectLocale((function () { var o = []; pickSamples(body, map.purchases, o); return o; })()));
   var out = [], seen = {}, dup = 0;
   body.forEach(function (r) {
     var d = parseDate(r[map.date]); if (!d) return;
@@ -690,7 +704,7 @@ function processSocial(src, text) {
   if (map.date == null) { st.error = L('Não encontrei a coluna de data.', 'No encontré la columna de fecha.'); return []; }
 
   var body = rows.slice(h + 1), sample = [];
-  SOC_FIELDS.forEach(function (f) { if (map[f] != null) body.slice(0, 300).forEach(function (r) { if (r[map[f]]) sample.push(r[map[f]]); }); });
+  SOC_FIELDS.forEach(function (f) { if (map[f] != null) pickSamples(body, map[f], sample); });
   var loc = src.decimal === 'comma' || src.decimal === 'dot' ? src.decimal : detectLocale(sample);
   st.locale = loc;
   var num = makeNum(loc);
@@ -905,6 +919,9 @@ function buildFunnel(f, per, camp) {
   var crmSrc = STATE.sources.some(function (s) { return s.tipo === 'crm' && (s.funil || 'cadastro') === f; });
   var crmStatus = STATE.sources.some(function (s) { return s.tipo === 'crm' && (s.funil || 'cadastro') === f && (s.status.hasStatus || s.status.qualRule); });
   var crmSales = STATE.sources.some(function (s) { return s.tipo === 'crm' && (s.funil || 'cadastro') === f && s.status.hasSales; });
+  /* DASH.comercialAcompanha: o comercial acompanha os leads; ainda não houve qualificado nem venda, então zero é zero de verdade (não "não medido") */
+  var acomp = !!D.comercialAcompanha && crmSrc && (f === 'cadastro' || f === 'whatsapp');
+  if (acomp) { crmStatus = true; crmSales = true; }
   var regraQual = D.qualificacao && D.qualificacao.coluna ? (D.qualificacao.nome || (D.qualificacao.coluna + ' ≥ ' + D.qualificacao.minimo)) : '';
   /* Com uma campanha selecionada, os contatos só entram se a UTM registrada
      no cadastro bater com o nome dela. Quem chegou sem UTM não é atribuível a
@@ -992,7 +1009,7 @@ function buildFunnel(f, per, camp) {
   if (crmStatus && crmCur.sale + crmPrev.sale > 0) level = 4;
   var salesReal = isSale(f) ? cur.purchases : (crmStatus ? crmCur.sale : null);
   var revenueReal = isSale(f) ? (cur.revenue || null) : (crmStatus && crmCur.value ? crmCur.value : null);
-  return { f: f, cur: cur, prev: prev, stages: S, by: byKey, level: level, crmSrc: crmSrc, crmStatus: crmStatus, crmCur: crmCur, crmPrev: crmPrev, resKey: resKey, salesReal: salesReal, revenueReal: revenueReal };
+  return { f: f, acomp: acomp, cur: cur, prev: prev, stages: S, by: byKey, level: level, crmSrc: crmSrc, crmStatus: crmStatus, crmCur: crmCur, crmPrev: crmPrev, resKey: resKey, salesReal: salesReal, revenueReal: revenueReal };
 }
 
 /* ============================== RECOMENDAÇÕES POR ETAPA ============================== */
@@ -1069,7 +1086,7 @@ function insights(per) {
       if (dm > 0.25) out.push({ t: 'att', f: f, prio: 1, title: name + ': ' + L('CPM subiu ', 'el CPM subió ') + nf(dm * 100, 0) + '%', body: money(F.prev.cpm) + ' → ' + money(F.cur.cpm) + L(' por mil impressões.', ' por mil impresiones.'), act: L('Pode ser concorrência sazonal ou público saturado. Teste públicos mais amplos e reveja sobreposição entre conjuntos.', 'Puede ser competencia estacional o público saturado. Probá públicos más amplios y revisá superposición entre conjuntos.') });
     }
     // 6) dado que falta (didático)
-    if ((f === 'cadastro' || f === 'whatsapp') && F.level < 4 && F.cur[F.resKey] > 0) {
+    if ((f === 'cadastro' || f === 'whatsapp') && F.level < 4 && !F.acomp && F.cur[F.resKey] > 0) {
       out.push({ t: 'dado', f: f, prio: 2, title: name + ': ' + L('sem saber quais ', 'sin saber qué ') + RNAME(f) + L(' viraram venda', ' se convirtieron en venta'),
         body: count(F.cur[F.resKey]) + ' ' + RNAME(f) + L(' no período. Sem o registro do comercial, não é possível dizer se esta campanha dá lucro — só quanto custa cada contato.', ' en el período. Sin el registro de ventas, no se puede saber si esta campaña da ganancia — solo cuánto cuesta cada contacto.'),
         act: L('Uma planilha simples (data, nome, status) já libera custo por venda e retorno real. Veja a simulação no Simulador.', 'Una planilla simple (fecha, nombre, estado) ya habilita costo por venta y retorno real. Mirá la simulación en el Simulador.') });
@@ -1468,6 +1485,8 @@ function renderOverview(per) {
     if (D.qualificacao && D.qualificacao.coluna && (f === 'cadastro' || f === 'whatsapp') && F.crmSrc) {
       /* Com regra de qualificação, o cartão útil é o de qualificados (no lugar de "No comercial" e "Vendas") */
       boxes += kpi(D.qualificacao.rotulo || L('Leads qualificados', 'Leads calificados'), F.crmCur.qual, F.crmPrev.qual, count, false, D.qualificacao.nome ? L('cadastros com ', 'registros con ') + D.qualificacao.nome : '');
+    } else if (D.comercialAcompanha && (f === 'cadastro' || f === 'whatsapp') && F.crmSrc) {
+      boxes += kpi(L('Qualificados', 'Calificados'), F.crmCur.qual, F.crmPrev.qual, count, false, L('contatos qualificados pelo comercial', 'contactos calificados por ventas')) + kpi(L('Vendas', 'Ventas'), F.crmCur.sale, F.crmPrev.sale, count, false, L('registradas pelo comercial', 'registradas por ventas'));
     } else {
       if ((f === 'cadastro' || f === 'whatsapp') && F.crmSrc) boxes += kpi(L('No comercial', 'En ventas'), F.crmCur.n, F.crmPrev.n, count, false, HELP('crm'));
       if (F.crmStatus) boxes += kpi(L('Vendas', 'Ventas'), F.crmCur.sale, F.crmPrev.sale, count, false, L('registradas pelo comercial', 'registradas por ventas'));
@@ -1548,7 +1567,7 @@ function renderFunnels(per) {
   var noPeriodo = {};
   filtered(per.from, per.to).forEach(function (r) {
     if (r.spend <= 0 || fs.indexOf(r.funnel) < 0) return;
-    var c = noPeriodo[r.key] || (noPeriodo[r.key] = { key: r.key, name: r.campaign, f: r.funnel, spend: 0 });
+    var c = noPeriodo[r.key] || (noPeriodo[r.key] = { key: r.key, name: r.campaign, plat: r.platform, f: r.funnel, spend: 0 });
     c.spend += r.spend;
   });
   var opcoes = Object.keys(noPeriodo).map(function (k) { return noPeriodo[k]; }).sort(function (a, b) { return b.spend - a.spend; });
@@ -1559,7 +1578,7 @@ function renderFunnels(per) {
     html += '<div class="card"><h3>' + L('Campanha', 'Campaña') + '</h3>' +
       '<p class="mut" style="font-size:12.5px">' + L('Só aparecem campanhas que investiram no período selecionado. Escolher uma recalcula o funil inteiro só com ela.', 'Solo aparecen campañas que invirtieron en el período seleccionado. Elegir una recalcula el embudo entero solo con ella.') + '</p>' +
       '<select class="fsel" data-fc style="margin-top:10px"><option value="all"' + (camp ? '' : ' selected') + '>' + L('Todas as campanhas', 'Todas las campañas') + ' (' + opcoes.length + ')</option>' +
-      opcoes.map(function (c) { return '<option value="' + esc(c.key) + '"' + (camp === c.key ? ' selected' : '') + '>' + esc(c.name) + ' · ' + moneyShort(c.spend) + '</option>'; }).join('') +
+      opcoes.map(function (c) { return '<option value="' + esc(c.key) + '"' + (camp === c.key ? ' selected' : '') + '>' + esc(platNome(c.plat)) + ' · ' + esc(c.name) + ' · ' + moneyShort(c.spend) + '</option>'; }).join('') +
       '</select></div>';
   }
 
@@ -1579,7 +1598,7 @@ function renderFunnels(per) {
       '<div class="sec" style="margin-top:14px">' + L('O que conseguimos medir', 'Lo que podemos medir') + '</div><div class="ladder">' + ladder(F).map(function (x) { return '<div class="step' + (x[1] ? ' done' : '') + '">' + (x[1] ? '✓ ' : '') + x[0] + '</div>'; }).join('') + '</div></div>';
   });
 
-  if (!camp) html += whyAlertHTML(fs.filter(function (f) { return (f === 'cadastro' || f === 'whatsapp') && buildFunnel(f, per).level < 4; }), per);
+  if (!camp) html += whyAlertHTML(fs.filter(function (f) { return (f === 'cadastro' || f === 'whatsapp') && (function (F) { return F.level < 4 && !F.acomp; })(buildFunnel(f, per)); }), per);
   v.innerHTML = html;
   $$('select[data-fc]', v).forEach(function (b) { b.onchange = function () { STATE.funCamp = b.value === 'all' ? null : b.value; renderFunnels(per); enhanceTables(); reportHeight(); }; });
   bindWhy(v);
@@ -2053,9 +2072,9 @@ function renderCRM(per) {
   var now = STATE.crm.filter(function (c) { return inRange(c.date, per.from, per.to) && byUtm(c); }),
       prev = STATE.crm.filter(function (c) { return inRange(c.date, per.pFrom, per.pTo) && byUtm(c); });
   var hasStatus = STATE.sources.some(function (x) { return x.tipo === 'crm' && x.status.hasStatus; });
-  var hasQualAny = hasStatus || STATE.sources.some(function (x) { return x.tipo === 'crm' && x.status.qualRule; });
-  var hasSalesAny = STATE.sources.some(function (x) { return x.tipo === 'crm' && x.status.hasSales; });
-  var qualLabel = D.qualificacao && D.qualificacao.rotulo ? D.qualificacao.rotulo : L('Com perfil', 'Con perfil');
+  var hasQualAny = hasStatus || !!D.comercialAcompanha || STATE.sources.some(function (x) { return x.tipo === 'crm' && x.status.qualRule; });
+  var hasSalesAny = !!D.comercialAcompanha || STATE.sources.some(function (x) { return x.tipo === 'crm' && x.status.hasSales; });
+  var qualLabel = D.qualificacao && D.qualificacao.rotulo ? D.qualificacao.rotulo : (D.comercialAcompanha ? L('Qualificados', 'Calificados') : L('Com perfil', 'Con perfil'));
 
   // quantos leads do período realmente têm campanha registrada
   function cobUtm() {
@@ -2075,7 +2094,7 @@ function renderCRM(per) {
       '<p class="mut" style="font-size:12.5px">' + L('Vem da UTM registrada no cadastro. Escolha uma campanha para ver o perfil só dos contatos que ela trouxe.', 'Viene de la UTM registrada en el registro. Elegí una campaña para ver el perfil solo de los contactos que trajo.') + '</p>' +
       cobUtm() +
       '<select class="fsel" data-utm style="margin-top:10px"><option value="all"' + (sel === 'all' ? ' selected' : '') + '>' + L('Todas as campanhas', 'Todas las campañas') + '</option>' +
-      lista.map(function (u) { return '<option value="' + esc(u) + '"' + (sel === u ? ' selected' : '') + '>' + esc(pretty(u)) + ' (' + camps[u] + ')</option>'; }).join('') +
+      lista.map(function (u) { return '<option value="' + esc(u) + '"' + (sel === u ? ' selected' : '') + '>' + (platOfUtm(u) ? esc(platOfUtm(u)) + ' · ' : '') + esc(pretty(u)) + ' (' + camps[u] + ')</option>'; }).join('') +
       '</select></div>';
   } else if (temUtm && lista.length === 1) {
     filtro = '<div class="card"><p class="mut" style="margin:0;font-size:13px">' + L('Todos os cadastros do período vieram da campanha ', 'Todos los registros del período vinieron de la campaña ') + '<b style="color:var(--tx)">' + nameHTML(pretty(lista[0])) + '</b>.</p></div>';
