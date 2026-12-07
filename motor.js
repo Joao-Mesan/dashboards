@@ -6,7 +6,7 @@
 (function () {
 'use strict';
 
-var VERSION = '1.22.0';
+var VERSION = '1.23.0';
 var D = window.DASH || {};
 var ROOT = document.getElementById(D.elemento || 'dash');
 if (!ROOT) return;
@@ -93,6 +93,8 @@ function parseDate(v) {
 var AC = D.cor || '#c9a96a';
 var CLARO = D.tema === 'claro';
 var FUNDO = D.fundo || (CLARO ? '#e7e7e7' : '#0c0c0e');
+/* DASH.modo = 'social': painel de redes sociais (seguidores, engajamento) por marca */
+var SOCM = D.modo === 'social';
 function injectStyle() {
   if (!document.getElementById('dz-font')) {
     var l = document.createElement('link'); l.id = 'dz-font'; l.rel = 'stylesheet';
@@ -519,8 +521,8 @@ function classifyCampaigns(rows) {
 
 /* ============================== ESTADO ============================== */
 var STATE = {
-  sources: [], rows: [], crm: [], deals: [], gconv: [], social: [], has: {}, hasSoc: {}, socRedes: {}, camp: {},
-  preset: store.get('preset', 'mtd'), from: null, to: null, incToday: false, cmp: 'prev', cFrom: null, cTo: null,
+  sources: [], rows: [], crm: [], deals: [], gconv: [], social: [], redes: [], marca: 'all', has: {}, hasSoc: {}, socRedes: {}, camp: {},
+  preset: store.get('preset', SOCM ? '30' : 'mtd'), from: null, to: null, incToday: false, cmp: 'prev', cFrom: null, cTo: null,
   plat: 'all', acct: 'all', chartMetric: 'spend', sort: { col: 'spendNow', dir: -1 },
   loadedAt: null
 };
@@ -829,7 +831,7 @@ function fetchText(url) {
   return fetch(u, { cache: 'no-store' }).then(function (r) { if (!r.ok) throw new Error('HTTP ' + r.status); return r.text(); });
 }
 function loadAll() {
-  STATE.rows = []; STATE.crm = []; STATE.deals = []; STATE.gconv = []; STATE.social = []; STATE.has = {}; STATE.hasSoc = {}; STATE.socRedes = {};
+  STATE.rows = []; STATE.crm = []; STATE.deals = []; STATE.gconv = []; STATE.social = []; STATE.redes = []; STATE._sn = {}; STATE.has = {}; STATE.hasSoc = {}; STATE.socRedes = {};
   return Promise.all(STATE.sources.map(function (src) {
     src.status = {};
     var pasted = store.get('paste_' + src.id, '');
@@ -838,6 +840,7 @@ function loadAll() {
       if (src.tipo === 'midia') STATE.rows = STATE.rows.concat(processMedia(src, text));
       else if (src.tipo === 'conversoes_google') STATE.gconv = STATE.gconv.concat(processGConv(src, text));
       else if (src.tipo === 'social' || src.tipo === 'engajamento') STATE.social = STATE.social.concat(processSocial(src, text));
+      else if (src.tipo === 'redes') STATE.redes = STATE.redes.concat(processRedes(src, text));
       else if (src.tipo === 'negocios') STATE.deals = STATE.deals.concat(processDeals(src, text));
       else STATE.crm = STATE.crm.concat(processCRM(src, text));
       src.status.ok = !src.status.error;
@@ -920,7 +923,7 @@ function funnelsPresent() {
 }
 
 /* ============================== PERÍODOS ============================== */
-function lastDataDate() { var m = ''; STATE.rows.forEach(function (r) { if (r.date > m) m = r.date; }); return m || null; }
+function lastDataDate() { var m = ''; STATE.rows.forEach(function (r) { if (r.date > m) m = r.date; }); STATE.redes.forEach(function (r) { if (r.date > m) m = r.date; }); return m || null; }
 function resolvePeriod() {
   var today = todayISO(), end = STATE.incToday ? today : addDays(today, -1), p = STATE.preset, from, to, pFrom, pTo;
   if (p === 'custom' && STATE.from && STATE.to) { from = STATE.from; to = STATE.to; var n = daysBetween(from, to) + 1; pTo = addDays(from, -1); pFrom = addDays(pTo, -(n - 1)); }
@@ -1262,9 +1265,11 @@ var TABS = [
   ['wa', function () { return L('Resumo WhatsApp', 'Resumen WhatsApp'); }],
   ['diag', function () { return L('Diagnóstico', 'Diagnóstico'); }]
 ];
-var CUR_TAB = 'overview';
+var TABS_SOC = [['soc', function () { return 'Resumo'; }], ['seg', function () { return 'Seguidores'; }], ['eng', function () { return 'Engajamento'; }], ['ads', function () { return 'Anúncios'; }], ['wa', function () { return 'Resumo WhatsApp'; }], ['diag', function () { return 'Diagnóstico'; }]];
+var CUR_TAB = SOCM ? 'soc' : 'overview';
 /* Cliente de geração de leads: Cadastros vem antes de Campanhas */
 function orderedTabs() {
+  if (SOCM) return TABS_SOC;
   var list = TABS.filter(function (t) { return (t[0] !== 'crm' || hasCrmSource()) && (t[0] !== 'social' || hasSocialSource()); });
   var leads = hasCrmSource() && !(D.funis && D.funis.some(isSale));
   if (!leads) return list;
@@ -1283,21 +1288,21 @@ function shell() {
   var initial = String(D.cliente || 'D').trim().charAt(0).toUpperCase();
   var logo = D.logo ? '<div class="logo img"><img src="' + esc(D.logo) + '" alt="' + esc(D.cliente || '') + '"></div>' : '<div class="logo">' + esc(initial) + '</div>';
   ROOT.innerHTML =
-    '<div class="head"><div><div class="brand"><div class="logo">' + esc(initial) + '</div><h1>' + esc(D.cliente || '') + ' · ' + L('Mídia paga', 'Medios pagos') + '</h1></div>' +
+    '<div class="head"><div><div class="brand"><div class="logo">' + esc(initial) + '</div><h1>' + esc(D.cliente || '') + ' · ' + (D.subtitulo || (SOCM ? 'Redes sociais' : L('Mídia paga', 'Medios pagos'))) + '</h1></div>' +
     '<small id="dzUpd"></small></div><div class="row">' +
     (LANGS.length > 1 ? '<div class="pills">' + LANGS.map(function (l) { return '<button class="pill' + (l === LANG ? ' on' : '') + '" data-lang="' + l + '">' + l.toUpperCase() + '</button>'; }).join('') + '</div>' : '') +
-    '<button class="btn" id="dzExport" title="' + esc(L('Baixa um arquivo de texto com os dados do período e filtros exibidos agora — pronto para colar em uma IA ou guardar.', 'Descarga un archivo de texto con los datos del período y los filtros que se ven ahora — listo para pegar en una IA o guardar.')) + '">⬇ ' + L('Exportar', 'Exportar') + '</button>' +
+    '<button class="btn" id="dzExport"' + (SOCM ? ' style="display:none"' : '') + ' title="' + esc(L('Baixa um arquivo de texto com os dados do período e filtros exibidos agora — pronto para colar em uma IA ou guardar.', 'Descarga un archivo de texto con los datos del período y los filtros que se ven ahora — listo para pegar en una IA o guardar.')) + '">⬇ ' + L('Exportar', 'Exportar') + '</button>' +
     '<button class="btn pri" id="dzReload">↻ ' + L('Atualizar', 'Actualizar') + '</button></div></div>' +
     '<div class="card"><div class="pills" id="dzPresets">' +
     [['7', L('7 dias', '7 días')], ['14', L('14 dias', '14 días')], ['30', L('30 dias', '30 días')], ['mtd', L('Este mês', 'Este mes')], ['lastmonth', L('Mês passado', 'Mes pasado')], ['custom', L('Escolher datas', 'Elegir fechas')]].map(function (p) { return '<button class="pill" data-p="' + p[0] + '">' + p[1] + '</button>'; }).join('') +
     '</div><div class="row" style="margin-top:10px"><span id="dzCustom" style="display:none"><input type="date" id="dzFrom"> → <input type="date" id="dzTo"></span>' +
-    '<select id="dzPlat"></select><select id="dzAcct"></select>' +
+    '<select id="dzPlat"></select><select id="dzAcct"></select>' + (SOCM ? '<select id="dzMarca"></select>' : '') +
     '<label class="mut" style="font-size:12.5px">' + L('Comparar com', 'Comparar con') + ' <select id="dzCmp"><option value="prev">' + L('Período anterior', 'Período anterior') + '</option><option value="month">' + L('Mesmo período do mês anterior', 'Mismo período del mes anterior') + '</option><option value="year">' + L('Mesmo período do ano anterior', 'Mismo período del año anterior') + '</option><option value="custom">' + L('Escolher datas…', 'Elegir fechas…') + '</option></select></label>' +
     '<span id="dzCmpCustom" style="display:none"><input type="date" id="dzCFrom"> → <input type="date" id="dzCTo"></span>' +
     '<label class="mut" style="font-size:12.5px"><input type="checkbox" id="dzToday"> ' + L('Incluir hoje', 'Incluir hoy') + '</label></div>' +
     '<div id="dzPer" class="mut" style="font-size:12.5px;margin-top:10px"></div></div>' +
     '<div class="hsw tabsw"><div class="tw-hint">' + L('arraste para ver mais abas →', 'deslizá para ver más pestañas →') + '</div><div class="tabs hs" id="dzTabs">' + orderedTabs().map(function (t) { return '<button data-tab="' + t[0] + '">' + t[1]() + '</button>'; }).join('') + '</div></div>' +
-    TABS.map(function (t) { return '<div class="view" id="v-' + t[0] + '"></div>'; }).join('') +
+    (SOCM ? TABS_SOC : TABS).map(function (t) { return '<div class="view" id="v-' + t[0] + '"></div>'; }).join('') +
     '<div class="foot">' + L('Motor', 'Motor') + ' v' + VERSION + '</div>';
   bindShell();
 }
@@ -1312,6 +1317,7 @@ function bindShell() {
   $('#dzCFrom').onchange = $('#dzCTo').onchange = function () { STATE.cFrom = $('#dzCFrom').value; STATE.cTo = $('#dzCTo').value; if (STATE.cFrom && STATE.cTo) renderAll(); };
   $('#dzPlat').onchange = function () { STATE.plat = this.value; STATE.acct = 'all'; renderAll(); };
   $('#dzAcct').onchange = function () { STATE.acct = this.value; renderAll(); };
+  if ($('#dzMarca')) $('#dzMarca').onchange = function () { STATE.marca = this.value; renderAll(); };
   $$('#dzTabs button').forEach(function (b) { b.onclick = function () { goTab(b.dataset.tab); }; });
   showTab();
 }
@@ -1319,6 +1325,8 @@ function goTab(t) { CUR_TAB = t; showTab(); try { $('#dzTabs').scrollIntoView({ 
 function showTab() {
   $$('#dzTabs button').forEach(function (b) { b.classList.toggle('on', b.dataset.tab === CUR_TAB); });
   $$('.view').forEach(function (v) { v.classList.toggle('on', v.id === 'v-' + CUR_TAB); });
+  /* Gráficos medem a largura do contêiner: numa aba que estava escondida a medida vem zerada, então redesenha agora que ela está visível */
+  if (SOCM && STATE.redes.length && (CUR_TAB === 'seg' || CUR_TAB === 'eng')) { try { var pp = resolvePeriod(); if (CUR_TAB === 'seg') renderSocSeg(pp); else renderSocEng(pp); } catch (e) {} }
   setTimeout(function () { enhanceTables(); reportHeight(); }, 30);
 }
 /* ============================== TRAVA ============================== */
@@ -2430,11 +2438,12 @@ function renderDiag() {
   STATE.sources.forEach(function (s) {
     var st = s.status || {}, map = st.map || {}, h = st.headers || [];
     html += '<div class="card"><div class="bar"><h3>' + (st.ok ? '✓ ' : '✗ ') + esc(s.nome || s.conta || s.plataforma || s.tipo) + ' <span class="tag">' + esc(s.tipo) + (s.funil ? ' · ' + esc(s.funil) : '') + '</span></h3><span class="' + (st.ok ? 'up' : 'down') + '" style="font-size:12.5px">' + (st.ok ? count(st.rows) + L(' linhas', ' filas') + (st.dup ? ' · ' + st.dup + L(' duplicadas ignoradas', ' duplicadas ignoradas') : '') + (st.fromPaste ? ' · ' + L('usando CSV colado', 'usando CSV pegado') : '') : esc(st.error || '')) + '</span></div>';
+    if (st.semMarca && st.semMarca.length) html += '<p class="down" style="font-size:12.5px;margin-top:8px">Perfis/páginas ignorados por não estarem em marcas: ' + st.semMarca.map(esc).join(', ') + '</p>';
     if (st.dateCol) html += '<p class="mut" style="font-size:12px;margin-top:8px">' + L('Coluna de data em uso: ', 'Columna de fecha en uso: ') + '<b style="color:var(--tx)">' + esc(st.dateCol) + '</b>' + (st.dateScore != null && st.dateScore < 0.95 ? ' · ' + pctf(st.dateScore, 0) + L(' das linhas com data válida', ' de las filas con fecha válida') : '') + '</p>';
     if (h.length) html += '<p class="mut" style="font-size:12px;margin-top:8px">' + L('Colunas reconhecidas: ', 'Columnas reconocidas: ') + Object.keys(map).filter(function (k) { return map[k] != null; }).map(function (k) { return '<b style="color:var(--tx)">' + k + '</b> ← ' + esc(h[map[k]]); }).join(' · ') + (st.locale ? ' · ' + L('decimal: ', 'decimal: ') + (st.locale === 'comma' ? '1.234,56' : '1,234.56') : '') + (s.tipo === 'crm' ? ' · ' + (st.hasStatus ? L('coluna de status encontrada', 'columna de estado encontrada') : L('sem coluna de status', 'sin columna de estado')) : '') + '</p>';
     html += '<details style="margin-top:8px"><summary class="mut" style="cursor:pointer;font-size:12.5px">' + L('Colar CSV manualmente', 'Pegar CSV manualmente') + '</summary><textarea data-paste="' + s.id + '" placeholder="CSV">' + esc(store.get('paste_' + s.id, '')) + '</textarea><div class="row" style="margin-top:6px"><button class="btn" data-save="' + s.id + '">' + L('Usar este CSV', 'Usar este CSV') + '</button><button class="btn" data-clear="' + s.id + '">' + L('Voltar à leitura automática', 'Volver a la lectura automática') + '</button></div></details></div>';
   });
-  var cls = Object.keys(STATE.camp);
+  var cls = SOCM ? [] : Object.keys(STATE.camp);
   if (cls.length) html += '<div class="card"><h3>' + L('Classificação das campanhas', 'Clasificación de campañas') + '</h3><p class="mut" style="font-size:12.5px">' + L('Se alguma estiver errada, ajuste em window.DASH.objetivos (trecho do nome → funil).', 'Si alguna está mal, ajustá en window.DASH.objetivos (parte del nombre → embudo).') + '</p>' + tableWrap('<table><tbody>' + cls.sort().map(function (k) { var p = k.split('||'); return '<tr><td>' + esc(p[2]) + ' <small class="mut">' + esc(p[1]) + '</small></td><td>' + FNAME(STATE.camp[k].funnel) + '</td><td class="prev">' + esc(STATE.camp[k].why) + '</td></tr>'; }).join('') + '</tbody></table>') + '</div>';
   v.innerHTML = html;
   $$('[data-save]', v).forEach(function (b) { b.onclick = function () { store.set('paste_' + b.dataset.save, $('[data-paste="' + b.dataset.save + '"]', v).value); run(); }; });
@@ -2549,6 +2558,493 @@ function doExport(btn) {
   }
 }
 
+/* ============================== MODO SOCIAL ============================== */
+/* DASH.modo = 'social': painel de seguidores, engajamento e alcance de várias marcas, com insights em
+   linguagem simples. Fontes tipo 'redes' (uma linha por dia e por perfil/página) + mídia paga normal,
+   usada só para investimento e custo por seguidor. Só em português por enquanto. */
+var MARCA_PAL = ['#38BDF8', '#F59E0B', '#34D399', '#C084FC', '#F472B6', '#FB7185'];
+var MARCAS_L = null;
+function simp(s) { return norm(s).replace(/[^a-z0-9]/g, ''); }
+function marcas() {
+  if (!MARCAS_L) MARCAS_L = (D.marcas || []).map(function (m, i) {
+    return { nome: m.nome, cor: m.cor || MARCA_PAL[i % MARCA_PAL.length], nomes: [m.nome].concat(m.nomes || []).map(simp), tags: (m.tags || []).map(simp) };
+  });
+  return MARCAS_L;
+}
+function marcaPorNome(raw) { var s = simp(raw); if (!s) return null; var m = marcas().filter(function (x) { return x.nomes.indexOf(s) > -1; })[0]; return m ? m.nome : null; }
+function marcaCor(n) { var m = marcas().filter(function (x) { return x.nome === n; })[0]; return m ? m.cor : AC; }
+/* A marca de uma linha de mídia: etiqueta no nome da campanha ([ESPUMA]) vale mais que a conta; sem etiqueta, vale a conta. */
+function marcaDaLinha(r) {
+  if (r._m !== undefined) return r._m;
+  var c = simp(r.campaign), m = null;
+  marcas().forEach(function (x) { if (!m && x.tags.some(function (t) { return t && c.indexOf(t) > -1; })) m = x.nome; });
+  return (r._m = m || marcaPorNome(r.account) || null);
+}
+function marcasAtivas() { return marcas().filter(function (m) { return STATE.marca === 'all' || m.nome === STATE.marca; }); }
+
+var OBJ_PADRAO = [
+  { id: 'seguidores', nome: 'Seguidores', termos: ['seguidor', 'follower'] },
+  { id: 'alcance', nome: 'Alcance', termos: ['alcance', 'awareness', 'reach'] },
+  { id: 'trafego', nome: 'Visitas ao site', termos: ['trafego', 'clique', 'click', 'visita'] },
+  { id: 'cadastros', nome: 'Cadastros', termos: ['lead', 'cadastro', 'registro'] }
+];
+function objetivosAd() { return (D.objetivosAnuncio || OBJ_PADRAO).map(function (o) { return { id: o.id, nome: o.nome, termos: (o.termos || []).map(norm) }; }); }
+function objAnuncio(r) {
+  if (r._o) return r._o;
+  var c = norm(r.campaign), id = 'outros';
+  objetivosAd().some(function (o) { if (o.termos.some(function (t) { return t && c.indexOf(t) > -1; })) { id = o.id; return true; } return false; });
+  return (r._o = id);
+}
+function objNome(id) { var o = objetivosAd().filter(function (x) { return x.id === id; })[0]; return o ? o.nome : 'Outras campanhas'; }
+
+/* ---------- leitura das planilhas de redes ---------- */
+var REDE_NUM = ['seg', 'perf', 'vis', 'alc', 'curt', 'com', 'comp', 'salv'];
+var REDE_COLS = [
+  ['date', /^(data|date|dia|day)$/],
+  ['marca', /^(perfil|profile|marca|brand|page name|media account name|account name|nome da pagina|nome do perfil|pagina)$/],
+  ['seg', /follow|seguidor/, /new|novo|ganh|unfollow|perd/],
+  ['perf', /profile visit|visitas? (ao|no|na) (perfil|pagina)|^visitas|views total|page views/],
+  ['vis', /media view|^visualiza|^views?$/],
+  ['alc', /\breach\b|alcance/],
+  ['curt', /\blikes?\b|curtida|reaction|reacoe/],
+  ['com', /comment|comentario/],
+  ['comp', /share|compartilh/],
+  ['salv', /\bsaved?\b|salvament|\bsaves\b/]
+];
+var REDE_ALIAS = { data: 'date', seguidores: 'seg', visitas: 'perf', visualizacoes: 'vis', alcance: 'alc', curtidas: 'curt', comentarios: 'com', compartilhamentos: 'comp', salvamentos: 'salv' };
+function processRedes(src, text) {
+  var st = src.status, rows = csvRows(text, detectDelim(text));
+  if (!rows.length) { st.error = 'Planilha vazia.'; return []; }
+  var h = findHeaderRow(rows), header = rows[h], normed = header.map(norm), map = {}, used = {}, over = {};
+  var ign = (src.ignorar || []).map(function (k) { return REDE_ALIAS[k] || k; });
+  Object.keys(src.colunas || {}).forEach(function (k) { over[REDE_ALIAS[k] || k] = norm(src.colunas[k]); });
+  REDE_COLS.forEach(function (c) {
+    var f = c[0], idx = -1;
+    if (ign.indexOf(f) > -1) return;
+    if (over[f]) idx = normed.indexOf(over[f]);
+    else for (var k = 0; k < normed.length; k++) { if (!used[k] && c[1].test(normed[k]) && !(c[2] && c[2].test(normed[k]))) { idx = k; break; } }
+    if (idx > -1) { map[f] = idx; used[idx] = 1; }
+  });
+  st.headers = header; st.map = map; st.headerRow = h;
+  if (map.date == null) { st.error = 'Não encontrei a coluna de data.'; return []; }
+  if (map.marca == null && !src.marca) { st.error = 'Não encontrei a coluna do perfil/página. Informe colunas:{marca:"..."} ou marca:"Nome" na fonte.'; return []; }
+  var body = rows.slice(h + 1), sample = [];
+  REDE_NUM.forEach(function (f) { if (map[f] != null) pickSamples(body, map[f], sample); });
+  var loc = src.decimal === 'comma' || src.decimal === 'dot' ? src.decimal : detectLocale(sample);
+  st.locale = loc;
+  var num = makeNum(loc), rede = norm(src.rede || 'rede'), byKey = {}, dup = 0, sem = {};
+  body.forEach(function (r) {
+    var d = parseDate(r[map.date]); if (!d) return;
+    var raw = map.marca != null ? String(r[map.marca] || '').trim() : '';
+    var m = marcaPorNome(raw) || (src.marca ? marcaPorNome(src.marca) : null);
+    if (!m) { sem[raw || '(vazio)'] = 1; return; }
+    var o = { date: d, marca: m, rede: rede };
+    REDE_NUM.forEach(function (f) { o[f] = map[f] != null ? num(r[map[f]]) : null; });
+    var k = d + '|' + m; if (byKey[k]) dup++; byKey[k] = o;
+  });
+  var out = Object.keys(byKey).sort().map(function (k) { return byKey[k]; });
+  st.rows = out.length; st.dup = dup; st.semMarca = Object.keys(sem); st.rede = rede;
+  return out;
+}
+
+/* ---------- seguidores: retrato diário, ganho e ritmo ---------- */
+function redesRows(rede, marca) { return STATE.redes.filter(function (r) { return r.rede === rede && (!marca || r.marca === marca); }); }
+function snapsOf(rede, marca) {
+  STATE._sn = STATE._sn || {};
+  var key = rede + '|' + marca; if (STATE._sn[key]) return STATE._sn[key];
+  var m = {}; redesRows(rede, marca).forEach(function (r) { if (ok(r.seg) && r.seg > 0) m[r.date] = r.seg; });
+  return (STATE._sn[key] = Object.keys(m).sort().map(function (d) { return { date: d, v: m[d] }; }));
+}
+function snapAt(rede, marca, date) { var r = null; snapsOf(rede, marca).forEach(function (x) { if (x.date <= date) r = x; }); return r; }
+/* Ganho entre o último retrato antes do período (ou o primeiro dentro dele) e o último dentro dele. */
+function segWindow(rede, marca, from, to) {
+  var s = snapsOf(rede, marca), inside = s.filter(function (x) { return x.date >= from && x.date <= to; });
+  if (!inside.length) return null;
+  var e = inside[inside.length - 1], b = null;
+  s.forEach(function (x) { if (x.date < from) b = x; });
+  if (!b) b = inside[0];
+  if (b.date >= e.date) return null;
+  var days = daysBetween(b.date, e.date);
+  return { b: b, e: e, gain: e.v - b.v, days: days, perDay: (e.v - b.v) / days };
+}
+function dayGains(rede, marca) {
+  var out = {}, prev = null;
+  snapsOf(rede, marca).forEach(function (x) { if (prev && daysBetween(prev.date, x.date) === 1) out[x.date] = x.v - prev.v; prev = x; });
+  return out;
+}
+/* Dias em que houve anúncio de seguidores (objetivo "seguidores") da marca. */
+function adRange(marca) {
+  var ds = {};
+  STATE.rows.forEach(function (r) { if (r.spend > 0 && objAnuncio(r) === 'seguidores' && (!marca || marcaDaLinha(r) === marca)) ds[r.date] = (ds[r.date] || 0) + r.spend; });
+  var ks = Object.keys(ds).sort();
+  return ks.length ? { from: ks[0], to: ks[ks.length - 1], byDay: ds } : null;
+}
+function phaseRates(rede, marca) {
+  var ad = adRange(marca); if (!ad) return null;
+  var g = dayGains(rede, marca), ks = Object.keys(g).sort();
+  function avg(f, t) {
+    var xs = ks.filter(function (d) { return d >= f && d <= t; }); if (!xs.length) return null;
+    var sum = xs.reduce(function (a, d) { return a + g[d]; }, 0);
+    return { perDay: sum / xs.length, gain: sum, n: xs.length, from: xs[0], to: xs[xs.length - 1] };
+  }
+  var dur = avg(ad.from, ad.to), dep = avg(addDays(ad.to, 1), '9999-12-31'), ant = avg(addDays(ad.from, -30), addDays(ad.from, -1));
+  return { ad: ad, antes: ant && ant.n >= 7 ? ant : null, durante: dur && dur.n >= 2 ? dur : null, depois: dep && dep.n >= 3 ? dep : null };
+}
+function adRelevante(ph, per) { return ph && ph.durante && ph.ad.to >= addDays(per.from, -30) && ph.ad.from <= per.to; }
+function custoSeguidor(marca, rede) {
+  var ph = phaseRates(rede, marca); if (!ph || !ph.durante) return null;
+  var spend = 0; Object.keys(ph.ad.byDay).forEach(function (d) { if (d >= ph.durante.from && d <= ph.durante.to) spend += ph.ad.byDay[d]; });
+  return ph.durante.gain > 0 && spend > 0 ? { spend: spend, gain: ph.durante.gain, cost: spend / ph.durante.gain, from: ph.durante.from, to: ph.durante.to } : null;
+}
+/* "280 por mês", "300 por dia": a unidade acompanha o tamanho do número. */
+function ritmoTxt(v) {
+  if (!ok(v)) return '—';
+  var a = Math.abs(v), s = v < 0 ? '−' : '';
+  if (a >= 10) return s + nf(Math.round(a), 0) + ' por dia';
+  if (a * 30 >= 0.95) return s + nf(Math.round(a * 30), 0) + ' por mês';
+  if (a * 365 >= 0.95) return s + nf(Math.round(a * 365), 0) + ' por ano';
+  return 'parado';
+}
+function short(v) { if (!ok(v)) return '—'; var a = Math.abs(v); if (a >= 1e6) return nf(v / 1e6, 1) + ' mi'; if (a >= 1e4) return nf(v / 1e3, a >= 1e5 ? 0 : 1) + ' mil'; return count(v); }
+function sinalK(v) { return ok(v) ? sinal(v) : '—'; }
+function sinal(n) { return (n > 0 ? '+' : n < 0 ? '−' : '') + nf(Math.abs(Math.round(n)), 0); }
+function inter(r) { var xs = ['curt', 'com', 'comp', 'salv'].filter(function (f) { return ok(r[f]); }); return xs.length ? xs.reduce(function (a, f) { return a + r[f]; }, 0) : null; }
+function somaRedes(rede, marca, f, from, to) {
+  var t = 0, any = false;
+  redesRows(rede, marca).forEach(function (r) {
+    if (r.date < from || r.date > to) return;
+    var v = f === 'inter' ? inter(r) : r[f];
+    if (ok(v)) { t += v; any = true; }
+  });
+  return any ? t : null;
+}
+function temRede(rede) { return STATE.redes.some(function (r) { return r.rede === rede; }); }
+function redeNomeS(r) { return r === 'instagram' ? 'Instagram' : r === 'facebook' ? 'Facebook' : cap(r); }
+function sumN(xs) { var t = 0, any = false; xs.forEach(function (v) { if (ok(v)) { t += v; any = true; } }); return any ? t : null; }
+
+/* ---------- insights em linguagem simples ---------- */
+function socInsights(per) {
+  var list = [], ms = marcasAtivas(), nomes = ms.map(function (m) { return m.nome; }), igOn = temRede('instagram'), fbOn = temRede('facebook');
+  var rp = D.redePrincipal || (igOn ? 'instagram' : 'facebook'), rpN = redeNomeS(rp);
+  var wins = ms.map(function (m) { return { m: m.nome, w: segWindow(rp, m.nome, per.from, per.to), p: segWindow(rp, m.nome, per.pFrom, per.pTo), ph: phaseRates(rp, m.nome) }; });
+  var comGanho = wins.filter(function (x) { return x.w; });
+  var total = comGanho.reduce(function (a, x) { return a + x.w.gain; }, 0);
+  if (comGanho.length) {
+    var dias = Math.max.apply(null, comGanho.map(function (x) { return x.w.days; }));
+    var top = comGanho.slice().sort(function (a, b) { return b.w.gain - a.w.gain; })[0];
+    list.push({ t: total > 0 ? 'pos' : 'dado', title: (nomes.length > 1 ? 'Juntas, as ' + nomes.length + ' marcas' : nomes[0]) + (nomes.length > 1 ? (total >= 0 ? ' ganharam ' : ' perderam ') : (total >= 0 ? ' ganhou ' : ' perdeu ')) + count(Math.abs(total)) + ' seguidores no ' + rpN + ' em ' + dias + ' dias',
+      body: nomes.length > 1 && top.w.gain > 0 ? '<b>' + esc(top.m) + '</b> foi a que mais cresceu (' + sinal(top.w.gain) + '). ' + (comGanho[0].w.b.date > per.from ? 'O histórico do ' + rpN + ' começa em ' + fmtD(comGanho[0].w.b.date, 1) + ', por isso o período lido é menor que o escolhido.' : '') : '' });
+  }
+  // com anúncio × sem anúncio
+  var rel = wins.filter(function (x) { return adRelevante(x.ph, per); });
+  if (rel.length) {
+    rel.forEach(function (x) {
+      var p = x.ph, line = p.antes ? 'Ritmo saiu de <b>' + ritmoTxt(p.antes.perDay) + '</b> para <b>' + ritmoTxt(p.durante.perDay) + '</b> com o anúncio de seguidores no ar.'
+        : 'Com o anúncio de seguidores no ar, o ritmo foi de <b>' + ritmoTxt(p.durante.perDay) + '</b> (' + sinal(p.durante.gain) + ' em ' + p.durante.n + ' dias).';
+      var after = '';
+      if (p.depois) {
+        var perdeu = p.depois.gain < 0 && p.durante.gain > 0 ? -p.depois.gain / p.durante.gain : 0;
+        after = ' Depois que parou, o ritmo foi para <b>' + ritmoTxt(p.depois.perDay) + '</b>' + (p.durante.gain > 0 ? (perdeu < 0.1 ? ' e os seguidores conquistados ficaram.' : ' e ' + nf(Math.round(perdeu * 100), 0) + '% do que foi conquistado saiu.') : '.');
+      }
+      list.push({ t: p.durante.perDay > 0 ? 'pos' : 'dado', title: x.m + ': ' + (p.antes ? ritmoTxt(p.antes.perDay) + ' → ' + ritmoTxt(p.durante.perDay) : ritmoTxt(p.durante.perDay) + ' com anúncio'), body: line + after, brand: x.m });
+    });
+    // custo por seguidor
+    var cs = rel.map(function (x) { return custoSeguidor(x.m, rp); }).filter(Boolean);
+    if (cs.length) {
+      var sp = cs.reduce(function (a, c) { return a + c.spend; }, 0), gn = cs.reduce(function (a, c) { return a + c.gain; }, 0);
+      list.push({ t: 'pos', title: 'Cada seguidor novo custou cerca de ' + money(sp / gn),
+        body: 'Foram ' + money(sp) + ' em anúncios de seguidores para ' + count(gn) + ' seguidores a mais nos dias do anúncio (' + fmtD(cs[0].from) + ' a ' + fmtD(cs[0].to) + '). Considera todo o ganho desses dias, inclusive o que viria sozinho.' });
+    }
+  } else {
+    // sem anúncio de seguidores no período: compara com o período anterior
+    wins.forEach(function (x) {
+      if (x.w && x.p) list.push({ t: x.w.perDay > x.p.perDay ? 'pos' : 'dado', title: x.m + ': de ' + ritmoTxt(x.p.perDay) + ' para ' + ritmoTxt(x.w.perDay) + ' no ' + rpN, body: 'Comparação do ritmo de seguidores no período escolhido com o período anterior.', brand: x.m });
+    });
+  }
+  // outra rede
+  var outra = rp === 'instagram' ? 'facebook' : 'instagram';
+  if ((outra === 'facebook' ? fbOn : igOn)) {
+    var oc = ms.map(function (m) { return { m: m.nome, w: segWindow(outra, m.nome, per.from, per.to), p: segWindow(outra, m.nome, per.pFrom, per.pTo), ph: phaseRates(outra, m.nome) }; }).filter(function (x) { return x.w && x.p; });
+    if (oc.length) {
+      var gt = oc.reduce(function (a, x) { return a + x.w.gain; }, 0), gp = oc.reduce(function (a, x) { return a + x.p.gain / x.p.days * x.w.days; }, 0);
+      list.push({ t: 'dado', title: 'No ' + redeNomeS(outra) + ', o crescimento foi pequeno: ' + sinal(gt) + ' seguidores no período',
+        body: oc.map(function (x) { return '<b>' + esc(x.m) + '</b> ' + sinal(x.w.gain) + ' (antes: ' + ritmoTxt(x.p.perDay) + ')'; }).join(' · ') + '.' });
+    }
+  }
+  // engajamento
+  var ig = igOn ? 'instagram' : 'facebook';
+  var intC = sumN(ms.map(function (m) { return somaRedes(ig, m.nome, 'inter', per.from, per.to); })), intP = sumN(ms.map(function (m) { return somaRedes(ig, m.nome, 'inter', per.pFrom, per.pTo); }));
+  if (intC != null) {
+    var d = deltaTxt(intC, intP);
+    list.push({ t: d && d.v > 0.05 ? 'pos' : d && d.v < -0.05 ? 'att' : 'dado', title: 'As publicações receberam ' + count(intC) + ' interações no ' + redeNomeS(ig) + (d ? ' (' + d.txt + ' sobre o período anterior)' : ''),
+      body: 'Soma de curtidas, comentários, compartilhamentos' + (ig === 'instagram' ? ' e salvamentos' : '') + '.' });
+  }
+  var cresc = ms.map(function (m) { var c = somaRedes(ig, m.nome, 'inter', per.from, per.to), p = somaRedes(ig, m.nome, 'inter', per.pFrom, per.pTo); return { m: m.nome, c: c, p: p, d: deltaTxt(c, p) }; }).filter(function (x) { return x.d && x.c >= 100 && x.d.v >= 0.5; }).sort(function (a, b) { return b.c - a.c; });
+  if (ms.length > 1 && cresc.length) list.push({ t: 'pos', title: cresc[0].m + ' teve o engajamento mais forte: ' + count(cresc[0].c) + ' interações (' + cresc[0].d.txt + ')', body: 'No ' + redeNomeS(ig) + ', sobre o período anterior (' + count(cresc[0].p) + ' interações).' });
+  var alcC = igOn ? sumN(ms.map(function (m) { return somaRedes('instagram', m.nome, 'alc', per.from, per.to); })) : null, alcP = igOn ? sumN(ms.map(function (m) { return somaRedes('instagram', m.nome, 'alc', per.pFrom, per.pTo); })) : null;
+  if (alcC != null && alcP != null && alcP > 0) {
+    var da = deltaTxt(alcC, alcP);
+    if (da && Math.abs(da.v) >= 0.15) list.push({ t: da.v > 0 ? 'pos' : 'att', title: 'O alcance no Instagram ' + (da.v > 0 ? 'subiu ' : 'caiu ') + nf(Math.abs(da.v) * 100, 0) + '%', body: 'Pessoas alcançadas pelo conteúdo publicado: ' + short(alcC) + ' (antes ' + short(alcP) + ').' });
+  }
+  return list;
+}
+
+/* ---------- gráfico de várias linhas ---------- */
+function drawMulti(el, o) {
+  el.innerHTML = '';
+  var n = o.labels.length, vals = [];
+  o.series.forEach(function (s) { s.data.forEach(function (v) { if (ok(v)) vals.push(v); }); });
+  if (!n || !vals.length) { el.innerHTML = '<div class="empty">Sem dados no período.</div>'; return; }
+  var W = Math.max(300, Math.round(el.clientWidth || 1000)), narrow = W < 560, H = narrow ? 230 : 290, Lm = narrow ? 52 : 64, R = 14, T = 12, B = 28, PW = W - Lm - R, PH = H - T - B;
+  var svg = svgEl('svg', { viewBox: '0 0 ' + W + ' ' + H }); el.appendChild(svg);
+  var mx = Math.max.apply(null, vals.concat([1])), mn = Math.min.apply(null, vals.concat([0]));
+  var top = niceMax(mx * 1.08), bot = mn < 0 ? -niceMax(-mn * 1.08) : 0, span = top - bot;
+  var Y = function (v) { return T + PH - ((v - bot) / span) * PH; }, X = function (i) { return n <= 1 ? Lm + PW / 2 : Lm + PW * i / (n - 1); };
+  for (var i = 0; i <= 4; i++) {
+    var val = bot + span * i / 4, y = Y(val);
+    svg.appendChild(svgEl('line', { class: 'grid-l', x1: Lm, y1: y, x2: W - R, y2: y }));
+    if (i % 2 === 0 || !narrow) { var tx = svgEl('text', { class: 'axis', x: Lm - 8, y: y + 4, 'text-anchor': 'end' }); tx.textContent = o.fmtAxis(val); svg.appendChild(tx); }
+  }
+  var every = Math.ceil(n / (narrow ? 5 : 8));
+  if (o.band && o.band.i0 != null) {
+    var bx = X(o.band.i0), bw = Math.max(3, X(o.band.i1) - bx);
+    svg.appendChild(svgEl('rect', { x: bx, y: T, width: bw, height: PH, fill: AC, opacity: 0.1 }));
+    var bt = svgEl('text', { class: 'axis', x: bx + bw / 2, y: T + 14, 'text-anchor': 'middle', fill: AC }); bt.textContent = o.band.label || ''; svg.appendChild(bt);
+  }
+  o.labels.forEach(function (l, i) { if (!l || (i % every !== 0 && i !== n - 1) || (i !== n - 1 && n - 1 - i < every * 0.7)) return; var t = svgEl('text', { class: 'axis', x: X(i), y: H - 8, 'text-anchor': i === 0 ? 'start' : i === n - 1 ? 'end' : 'middle' }); t.textContent = l; svg.appendChild(t); });
+  function path(s) { var d = '', on = false; s.forEach(function (v, i) { if (!ok(v)) { on = false; return; } d += (on ? 'L' : 'M') + X(i).toFixed(1) + ' ' + Y(v).toFixed(1) + ' '; on = true; }); return d; }
+  if (bot < 0) svg.appendChild(svgEl('line', { x1: Lm, y1: Y(0), x2: W - R, y2: Y(0), stroke: CLARO ? '#b0b0b8' : '#55555d', 'stroke-width': 1 }));
+  o.series.forEach(function (s) { svg.appendChild(svgEl('path', { d: path(s.data), fill: 'none', stroke: s.color, 'stroke-width': 2.4, 'stroke-linejoin': 'round' })); });
+  var guide = svgEl('line', { y1: T, y2: T + PH, stroke: CLARO ? '#b0b0b8' : '#77777f', 'stroke-width': 1, style: 'visibility:hidden' });
+  var dots = o.series.map(function (s) { return svgEl('circle', { r: 4, fill: s.color, style: 'visibility:hidden' }); });
+  var tip = svgEl('g', { style: 'visibility:hidden;pointer-events:none' }), bg = svgEl('rect', { class: 'tipbg', rx: 8, ry: 8 });
+  var lines = [0].concat(o.series.map(function (s, k) { return k + 1; })).map(function (k) { var t = svgEl('text', { class: 'tiptx', 'font-weight': k === 0 ? 600 : 400 }); tip.appendChild(t); return t; });
+  tip.insertBefore(bg, tip.firstChild);
+  svg.appendChild(guide); dots.forEach(function (d) { svg.appendChild(d); }); svg.appendChild(tip);
+  var hit = svgEl('rect', { x: Lm, y: T, width: PW, height: PH, fill: 'transparent', style: 'cursor:crosshair' }); svg.appendChild(hit);
+  function at(clientX) {
+    var r = svg.getBoundingClientRect(), x = (clientX - r.left) * (W / r.width), i = Math.max(0, Math.min(n - 1, Math.round((x - Lm) / PW * (n - 1))));
+    guide.setAttribute('x1', X(i)); guide.setAttribute('x2', X(i)); guide.style.visibility = 'visible';
+    var t = [(o.tipLabels || o.labels)[i] || ''];
+    o.series.forEach(function (s, k) {
+      var v = s.data[i];
+      if (ok(v)) { dots[k].setAttribute('cx', X(i)); dots[k].setAttribute('cy', Y(v)); dots[k].style.visibility = 'visible'; t.push('● ' + s.name + ': ' + o.fmt(v)); } else dots[k].style.visibility = 'hidden';
+    });
+    lines.forEach(function (ln, k) { ln.textContent = t[k] || ''; });
+    var w = 20 + Math.max.apply(null, lines.map(function (ln) { try { return ln.getComputedTextLength(); } catch (e) { return ln.textContent.length * 6.5; } })), h = 14 + t.length * 17;
+    var tx = X(i) + 12; if (tx + w > W - R) tx = X(i) - 12 - w; if (tx < 0) tx = 2;
+    bg.setAttribute('x', tx); bg.setAttribute('y', T + 2); bg.setAttribute('width', w); bg.setAttribute('height', h);
+    lines.forEach(function (ln, k) { ln.setAttribute('x', tx + 10); ln.setAttribute('y', T + 20 + k * 17); });
+    tip.style.visibility = 'visible';
+  }
+  function hide() { guide.style.visibility = 'hidden'; dots.forEach(function (d) { d.style.visibility = 'hidden'; }); tip.style.visibility = 'hidden'; }
+  hit.addEventListener('mousemove', function (e) { at(e.clientX); });
+  hit.addEventListener('mouseleave', hide);
+  hit.addEventListener('touchstart', function (e) { at(e.touches[0].clientX); }, { passive: true });
+  hit.addEventListener('touchmove', function (e) { at(e.touches[0].clientX); }, { passive: true });
+}
+function legendMarcas(ms) { return '<div class="legend">' + ms.map(function (m) { return '<span><span class="dotm" style="background:' + m.cor + '"></span><b>' + esc(m.nome) + '</b></span>'; }).join('') + '</div>'; }
+function insHTML(i) { return '<div class="ins ' + i.t + '"><b>' + (i.t === 'att' ? '⚠ ' : i.t === 'pos' ? '✓ ' : '◐ ') + i.title + '</b>' + (i.body ? '<div class="ib">' + i.body + '</div>' : '') + '</div>'; }
+function semDadosSoc() { return '<div class="card empty">Sem dados de redes sociais carregados. Veja a aba Diagnóstico.</div>'; }
+function rotuloRede(r) { return r === 'instagram' ? 'Instagram' : 'Facebook'; }
+
+/* ---------- aba: Resumo ---------- */
+function renderSocResumo(per) {
+  var v = $('#v-soc'); if (!v) return;
+  if (!STATE.redes.length) { v.innerHTML = semDadosSoc(); return; }
+  var ms = marcasAtivas(), ins = socInsights(per), rp = D.redePrincipal || (temRede('instagram') ? 'instagram' : 'facebook');
+  var tot = function (rede, f) { return sumN(ms.map(function (m) { var w = f(rede, m.nome); return w; })); };
+  var hoje = function (rede, date) { return sumN(ms.map(function (m) { var s = snapAt(rede, m.nome, date); return s ? s.v : null; })); };
+  var ganho = function (rede, a, b) { return sumN(ms.map(function (m) { var w = segWindow(rede, m.nome, a, b); return w ? w.gain : null; })); };
+  var visIns = ins.filter(function (i) { return !i.hidden; });
+  var heads = visIns.slice(0, 1).map(function (i) { return i.title + '.'; });
+  var hero = '<div class="card hl"><div class="hero-t">Redes sociais · ' + fmtD(per.from) + ' → ' + fmtD(per.to) + '</div><p class="hero" style="margin:0">' +
+    (visIns.length ? esc(visIns[0].title).replace(/(\d{1,3}(?:\.\d{3})+|\d{3,})/g, '<b>$1</b>') + '.' + (visIns[0].body && /^<b>/.test(visIns[0].body) ? ' ' + visIns[0].body : '') : 'Sem seguidores medidos no período escolhido.') + '</p></div>';
+  var grid = '';
+  ['instagram', 'facebook'].forEach(function (rede) {
+    if (!temRede(rede)) return;
+    var h1 = hoje(rede, per.to), h0 = hoje(rede, per.pTo), g1 = ganho(rede, per.from, per.to), g0 = ganho(rede, per.pFrom, per.pTo);
+    if (h1 != null) grid += kpi('Seguidores no ' + rotuloRede(rede), h1, h0, count, false, 'Total de seguidores das marcas no último dia do período.');
+    if (g1 != null) grid += kpi('Ganho no ' + rotuloRede(rede), g1, g0, sinalK, false, 'Seguidores a mais (ou a menos) no período, já descontados os que saíram.');
+  });
+  var ig = temRede('instagram') ? 'instagram' : 'facebook';
+  var intC = sumN(ms.map(function (m) { return somaRedes(ig, m.nome, 'inter', per.from, per.to); })), intP = sumN(ms.map(function (m) { return somaRedes(ig, m.nome, 'inter', per.pFrom, per.pTo); }));
+  if (intC != null) grid += kpi('Interações', intC, intP, count, false, 'Curtidas, comentários, compartilhamentos e salvamentos no ' + rotuloRede(ig) + '.');
+  var invC = sumN(STATE.rows.filter(function (r) { var m = marcaDaLinha(r); return inRange(r.date, per.from, per.to) && (STATE.marca === 'all' || m === STATE.marca); }).map(function (r) { return r.spend; }));
+  var invP = sumN(STATE.rows.filter(function (r) { var m = marcaDaLinha(r); return inRange(r.date, per.pFrom, per.pTo) && (STATE.marca === 'all' || m === STATE.marca); }).map(function (r) { return r.spend; }));
+  if (invC != null) grid += kpi('Investido em anúncios', invC, invP, money, true, 'Total pago às plataformas no período (todas as campanhas).');
+  var html = hero + '<div class="card"><div class="grid">' + grid + '</div></div>';
+  // por marca
+  html += '<div class="card"><h2>Cada marca</h2><p class="mut">Seguidores hoje e ganho no período, com o ritmo em linguagem simples.</p><div class="bgrid">' + ms.map(function (m) {
+    var rows = ['instagram', 'facebook'].filter(temRede).map(function (rede) {
+      var s = snapAt(rede, m.nome, per.to), w = segWindow(rede, m.nome, per.from, per.to), p = segWindow(rede, m.nome, per.pFrom, per.pTo);
+      if (!s) return '';
+      return '<div class="brow"><span class="rn">' + rotuloRede(rede) + '</span><span class="rv">' + count(s.v) + '</span><span class="rg ' + (w && w.gain > 0 ? 'up' : w && w.gain < 0 ? 'down' : '') + '">' + (w ? sinal(w.gain) : '—') + '</span><span class="rr">' + (w ? ritmoTxt(w.perDay) : 'sem dado no período') + (p ? ' <span class="prev">· antes ' + ritmoTxt(p.perDay) + '</span>' : '') + '</span></div>';
+    }).join('');
+    var story = ins.filter(function (i) { return i.brand === m.nome; })[0];
+    return '<div class="bcard" style="border-top:3px solid ' + m.cor + '"><div class="bn"><span class="dotm" style="background:' + m.cor + '"></span>' + esc(m.nome) + '</div>' + rows + (story ? '<div class="bs"><b>' + esc(story.title) + '</b><br>' + story.body + '</div>' : '') + '</div>';
+  }).join('') + '</div></div>';
+  // insights
+  html += '<div class="card"><h2>O que aconteceu, em poucas palavras</h2><p class="mut">Os números principais do período, sem termo técnico.</p>' + visIns.filter(function (i) { return !i.brand; }).slice(1).map(insHTML).join('') + '</div>';
+  if (STATE.redes.some(function (r) { return r.rede === 'instagram'; })) {
+    var first = STATE.redes.filter(function (r) { return r.rede === 'instagram' && r.seg > 0; }).map(function (r) { return r.date; }).sort()[0];
+    if (first && first > per.from) html += '<div class="note">O histórico de seguidores do Instagram começa em ' + fmtD(first, 1) + '. Antes disso não há como comparar; a planilha precisa continuar recebendo uma linha por dia.</div>';
+  }
+  v.innerHTML = html;
+}
+
+/* ---------- aba: Seguidores ---------- */
+function renderSocSeg(per) {
+  var v = $('#v-seg'); if (!v) return;
+  if (!STATE.redes.length) { v.innerHTML = semDadosSoc(); return; }
+  var redes = ['instagram', 'facebook'].filter(function (r) { return STATE.redes.some(function (x) { return x.rede === r && x.seg > 0; }); });
+  if (!redes.length) { v.innerHTML = '<div class="card empty">Nenhuma planilha traz o total de seguidores.</div>'; return; }
+  var rede = STATE.segRede && redes.indexOf(STATE.segRede) > -1 ? STATE.segRede : (D.redePrincipal && redes.indexOf(D.redePrincipal) > -1 ? D.redePrincipal : redes[0]);
+  var ms = marcasAtivas();
+  var html = '<div class="card"><div class="bar"><h2>Seguidores ganhos</h2><div class="pills" id="dzSegRede">' + redes.map(function (r) { return '<button class="pill' + (r === rede ? ' on' : '') + '" data-sr="' + r + '">' + rotuloRede(r) + '</button>'; }).join('') + '</div></div>' +
+    '<p class="mut">Quantos seguidores cada marca ganhou desde o primeiro dia do período. Toque no gráfico para ver o dia.</p>' + legendMarcas(ms) + '<div id="dzSegChart"></div></div>';
+  // tabela
+  html += '<div class="card"><h2>Resumo por marca</h2>' + tableWrap('<table><thead><tr><th>Marca</th><th>Seguidores hoje</th><th>Ganho no período</th><th>Ritmo</th><th>Período anterior</th></tr></thead><tbody>' + ms.map(function (m) {
+    var s = snapAt(rede, m.nome, per.to), w = segWindow(rede, m.nome, per.from, per.to), p = segWindow(rede, m.nome, per.pFrom, per.pTo);
+    var nt = w && w.b.date > per.from ? nota('Dado disponível a partir de ' + fmtD(w.b.date, 1) + ' (' + w.days + ' dias lidos de ' + per.len + ' do período).') : '';
+    return '<tr><td><span class="dotm" style="background:' + m.cor + '"></span>' + esc(m.nome) + nt + '</td><td>' + (s ? count(s.v) : '—') + '</td><td class="' + (w && w.gain > 0 ? 'up' : w && w.gain < 0 ? 'down' : '') + '">' + (w ? sinal(w.gain) : '—') + '</td><td>' + (w ? ritmoTxt(w.perDay) : '—') + '</td><td class="prev">' + (p ? sinal(p.gain) + ' · ' + ritmoTxt(p.perDay) : 'sem dado') + '</td></tr>';
+  }).join('') + '</tbody></table>') + '</div>';
+  // com anúncio × sem anúncio
+  var fases = ms.map(function (m) { return { m: m, ph: phaseRates(rede, m.nome), c: custoSeguidor(m.nome, rede) }; }).filter(function (x) { return x.ph && x.ph.durante; });
+  if (fases.length) {
+    var ad = fases[0].ph.ad;
+    html += '<div class="card"><h2>Com e sem anúncio de seguidores</h2><p class="mut">O anúncio de seguidores rodou de ' + fmtD(ad.from) + ' a ' + fmtD(ad.to) + '. Ritmo médio de seguidores novos em cada fase:</p>' +
+      tableWrap('<table><thead><tr><th>Marca</th><th>Antes (30 dias)</th><th>Com anúncio</th><th>Depois</th><th>Custo por seguidor</th></tr></thead><tbody>' + fases.map(function (x) {
+        return '<tr><td><span class="dotm" style="background:' + x.m.cor + '"></span>' + esc(x.m.nome) + '</td><td class="prev">' + (x.ph.antes ? ritmoTxt(x.ph.antes.perDay) : 'sem dado') + '</td><td class="up"><b>' + ritmoTxt(x.ph.durante.perDay) + '</b></td><td>' + (x.ph.depois ? ritmoTxt(x.ph.depois.perDay) : 'ainda sem dado') + '</td><td>' + (x.c && rede === (D.redePrincipal || 'instagram') ? money(x.c.cost) : '—') + '</td></tr>';
+      }).join('') + '</tbody></table>') + '</div>';
+  }
+  // mês a mês
+  var meses = [], mset = {};
+  snapsOf(rede, ms[0].nome).forEach(function (x) { var k = x.date.slice(0, 7); if (!mset[k]) { mset[k] = 1; meses.push(k); } });
+  ms.forEach(function (m) { snapsOf(rede, m.nome).forEach(function (x) { var k = x.date.slice(0, 7); if (!mset[k]) { mset[k] = 1; meses.push(k); } }); });
+  meses.sort();
+  if (meses.length > 1) {
+    var NM = ['jan', 'fev', 'mar', 'abr', 'mai', 'jun', 'jul', 'ago', 'set', 'out', 'nov', 'dez'];
+    var mesGanho = function (nome, k) {
+      var s = snapsOf(rede, nome), dentro = s.filter(function (x) { return x.date.slice(0, 7) === k; }); if (!dentro.length) return null;
+      var base = null; s.forEach(function (x) { if (x.date.slice(0, 7) < k) base = x; });
+      var b = base || dentro[0], e = dentro[dentro.length - 1]; if (b.date >= e.date) return null;
+      var dm = daysBetween(k + '-01', monthEnd(k + '-01')) + 1, cobre = daysBetween(b.date, e.date);
+      return { gain: e.v - b.v, parcial: cobre < dm * 0.85 || e.date < monthEnd(k + '-01'), dias: cobre };
+    };
+    html += '<div class="card"><h2>Mês a mês</h2><p class="mut">Seguidores ganhos (ou perdidos) em cada mês no ' + rotuloRede(rede) + '.</p>' + tableWrap('<table><thead><tr><th>Mês</th>' + ms.map(function (m) { return '<th>' + esc(m.nome) + '</th>'; }).join('') + '<th>Total</th></tr></thead><tbody>' + meses.slice(-12).map(function (k) {
+      var cells = ms.map(function (m) { return mesGanho(m.nome, k); }), t = sumN(cells.map(function (c) { return c ? c.gain : null; }));
+      return '<tr><td>' + NM[+k.slice(5, 7) - 1] + '/' + k.slice(2, 4) + '</td>' + cells.map(function (c) { return '<td class="' + (c && c.gain > 0 ? 'up' : c && c.gain < 0 ? 'down' : '') + '">' + (c ? sinal(c.gain) + (c.parcial ? ' <span class="prev">(' + c.dias + 'd)</span>' : '') : '—') + '</td>'; }).join('') + '<td><b>' + (t == null ? '—' : sinal(t)) + '</b></td></tr>';
+    }).join('') + '</tbody></table>') + '<p class="mut" style="font-size:12.5px;margin-top:8px">Meses marcados com (Nd) têm só N dias de dado.</p></div>';
+  }
+  v.innerHTML = html;
+  $$('[data-sr]', v).forEach(function (b) { b.onclick = function () { STATE.segRede = b.dataset.sr; renderSocSeg(per); enhanceTables(); reportHeight(); }; });
+  var days = []; for (var d = per.from; d <= per.to; d = addDays(d, 1)) days.push(d);
+  var adAll = adRange(STATE.marca === 'all' ? null : STATE.marca), band = null;
+  if (adAll && adAll.to >= per.from && adAll.from <= per.to) {
+    var a0 = adAll.from < per.from ? per.from : adAll.from, a1 = adAll.to > per.to ? per.to : adAll.to;
+    band = { i0: daysBetween(per.from, a0), i1: daysBetween(per.from, a1), label: 'anúncio de seguidores' };
+  }
+  drawMulti($('#dzSegChart', v), {
+    band: band, labels: days.map(function (x) { return fmtD(x); }), fmt: sinal, fmtAxis: sinal,
+    series: ms.map(function (m) {
+      var w = segWindow(rede, m.nome, per.from, per.to), map = {}; snapsOf(rede, m.nome).forEach(function (x) { map[x.date] = x.v; });
+      return { name: m.nome, color: m.cor, data: days.map(function (d) { return w && map[d] != null && d >= w.b.date ? map[d] - w.b.v : null; }) };
+    })
+  });
+}
+
+/* ---------- aba: Engajamento ---------- */
+function renderSocEng(per) {
+  var v = $('#v-eng'); if (!v) return;
+  if (!STATE.redes.length) { v.innerHTML = semDadosSoc(); return; }
+  var redes = ['instagram', 'facebook'].filter(function (r) { return STATE.redes.some(function (x) { return x.rede === r && (x.curt != null || x.alc != null || x.vis != null); }); });
+  if (!redes.length) { v.innerHTML = '<div class="card empty">Nenhuma planilha traz engajamento.</div>'; return; }
+  var rede = STATE.engRede && redes.indexOf(STATE.engRede) > -1 ? STATE.engRede : redes[0], ms = marcasAtivas();
+  var tem = function (f) { return redesRows(rede).some(function (r) { return f === 'inter' ? inter(r) != null : ok(r[f]) && r[f] !== null; }); };
+  var METS = [['inter', 'Interações', 'Curtidas, comentários, compartilhamentos' + (rede === 'instagram' ? ' e salvamentos' : '') + '.'],
+    ['alc', 'Alcance', 'Pessoas alcançadas pelo conteúdo publicado (soma dos dias).'], ['vis', 'Visualizações', 'Quantas vezes o conteúdo foi visto.'],
+    ['perf', rede === 'instagram' ? 'Visitas ao perfil' : 'Visitas à página', 'Pessoas que entraram no perfil.']].filter(function (m) { return tem(m[0]); });
+  var mk = STATE.engMet && METS.some(function (m) { return m[0] === STATE.engMet; }) ? STATE.engMet : METS[0][0], mm = METS.filter(function (m) { return m[0] === mk; })[0];
+  var html = '<div class="card"><div class="bar"><h2>Engajamento</h2><div class="pills" id="dzEngRede">' + redes.map(function (r) { return '<button class="pill' + (r === rede ? ' on' : '') + '" data-er="' + r + '">' + rotuloRede(r) + '</button>'; }).join('') + '</div></div>' +
+    '<p class="mut">O que o conteúdo publicado conquistou' + (per.len > 21 ? ', somado por semana' : ', dia a dia') + '. ' + mm[2] + '</p>' +
+    '<div class="hsw"><div class="tw-hint">arraste para ver mais →</div><div class="pills scrollx hs" style="margin:8px 0 10px">' + METS.map(function (m) { return '<button class="pill' + (m[0] === mk ? ' on' : '') + '" data-em="' + m[0] + '">' + m[1] + '</button>'; }).join('') + '</div></div>' + legendMarcas(ms) + '<div id="dzEngChart"></div></div>';
+  // KPIs
+  var tc = function (f, a, b) { return sumN(ms.map(function (m) { return somaRedes(rede, m.nome, f, a, b); })); };
+  html += '<div class="card"><h2>Total das marcas</h2><div class="grid">' + METS.map(function (m) { return kpi(m[1], tc(m[0], per.from, per.to), tc(m[0], per.pFrom, per.pTo), count, false, m[2]); }).join('') + '</div></div>';
+  // tabela por marca
+  var cols = [['inter', 'Interações'], ['curt', rede === 'instagram' ? 'Curtidas' : 'Reações'], ['com', 'Comentários'], ['comp', 'Compartilh.'], ['salv', 'Salvamentos'], ['alc', 'Alcance'], ['vis', 'Visualizações'], ['perf', 'Visitas']].filter(function (c) { return tem(c[0]) && (c[0] === 'inter' || tc(c[0], per.from, per.to) > 0 || tc(c[0], per.pFrom, per.pTo) > 0); });
+  html += '<div class="card"><h2>Por marca</h2>' + tableWrap('<table><thead><tr><th>Marca</th>' + cols.map(function (c) { return '<th>' + c[1] + '</th>'; }).join('') + (rede === 'instagram' && tem('alc') ? '<th>Interagem a cada 100 alcançados</th>' : '') + '</tr></thead><tbody>' + ms.map(function (m) {
+    var cell = function (f) { var c = somaRedes(rede, m.nome, f, per.from, per.to), p = somaRedes(rede, m.nome, f, per.pFrom, per.pTo), d = deltaTxt(c, p); return '<td>' + (c == null ? '—' : count(c)) + (d ? ' <span class="' + (d.v > 0 ? 'up' : 'down') + ' dl">' + d.txt + '</span>' : '') + '</td>'; };
+    var ic = somaRedes(rede, m.nome, 'inter', per.from, per.to), ac = somaRedes(rede, m.nome, 'alc', per.from, per.to);
+    return '<tr><td><span class="dotm" style="background:' + m.cor + '"></span>' + esc(m.nome) + '</td>' + cols.map(function (c) { return cell(c[0]); }).join('') + (rede === 'instagram' && tem('alc') ? '<td>' + (ic != null && ac > 0 ? nf(ic / ac * 100, 1) : '—') + '</td>' : '') + '</tr>';
+  }).join('') + '</tbody></table>') + '<p class="mut" style="font-size:12.5px;margin-top:8px">A porcentagem ao lado de cada número é a variação sobre o período anterior. O alcance soma os dias, então uma mesma pessoa pode ser contada mais de uma vez.</p></div>';
+  v.innerHTML = html;
+  $$('[data-er]', v).forEach(function (b) { b.onclick = function () { STATE.engRede = b.dataset.er; renderSocEng(per); enhanceTables(); reportHeight(); }; });
+  $$('[data-em]', v).forEach(function (b) { b.onclick = function () { STATE.engMet = b.dataset.em; renderSocEng(per); enhanceTables(); reportHeight(); }; });
+  // gráfico: diário até 62 dias; depois, semanas
+  var buckets = [], step = per.len > 21 ? 7 : 1;
+  for (var e1 = per.to; e1 >= per.from; e1 = addDays(e1, -step)) { var e0 = addDays(e1, -(step - 1)); buckets.unshift({ a: e0 < per.from ? per.from : e0, b: e1 }); }
+  drawMulti($('#dzEngChart', v), {
+    labels: buckets.map(function (x) { return fmtD(step === 1 ? x.a : x.b); }), tipLabels: buckets.map(function (x) { return step === 1 ? fmtD(x.a) : fmtD(x.a) + ' a ' + fmtD(x.b); }), fmt: count, fmtAxis: short,
+    series: ms.map(function (m) {
+      var rr = redesRows(rede, m.nome).map(function (r) { return r.date; }).sort(), r0 = rr[0], r1 = rr[rr.length - 1];
+      return { name: m.nome, color: m.cor, data: buckets.map(function (x) { var t = somaRedes(rede, m.nome, mk, x.a, x.b); return t == null && r0 && x.b >= r0 && x.a <= r1 ? 0 : t; }) };
+    })
+  });
+}
+
+/* ---------- aba: Anúncios ---------- */
+function renderSocAds(per) {
+  var v = $('#v-ads'); if (!v) return;
+  var ms = marcasAtivas(), sel = function (a, b) { return STATE.rows.filter(function (r) { var m = marcaDaLinha(r); return inRange(r.date, a, b) && r.spend > 0 && (STATE.marca === 'all' || m === STATE.marca); }); };
+  var cur = sel(per.from, per.to), prv = sel(per.pFrom, per.pTo);
+  if (!STATE.rows.length) { v.innerHTML = '<div class="card empty">Sem planilhas de anúncios carregadas.</div>'; return; }
+  var ids = objetivosAd().map(function (o) { return o.id; }).concat(['outros']).filter(function (id) { return cur.concat(prv).some(function (r) { return objAnuncio(r) === id; }); });
+  var S = function (rows) { return rows.reduce(function (a, r) { return a + r.spend; }, 0); };
+  var imp = function (rows) { return rows.reduce(function (a, r) { return a + r.impressions; }, 0); };
+  var clk = function (rows) { return rows.reduce(function (a, r) { return a + r.clicks; }, 0); };
+  var html = '<div class="card hl"><div class="hero-t">Investimento em anúncios</div><p class="hero" style="margin:0">Entre ' + fmtD(per.from) + ' e ' + fmtD(per.to) + ', foram investidos <b>' + money(S(cur)) + '</b> em anúncios' + (STATE.marca === 'all' && ms.length > 1 ? ' nas ' + ms.length + ' marcas' : ' de ' + esc(ms[0].nome)) + '.</p></div>';
+  html += '<div class="card"><div class="grid">' + kpi('Investido', S(cur), S(prv), money, true, 'Total pago às plataformas.') + kpi('Aparições do anúncio', imp(cur), imp(prv), short, false, 'Quantas vezes os anúncios apareceram.') + kpi('Cliques', clk(cur), clk(prv), short, false, 'Pessoas que clicaram nos anúncios.') + '</div></div>';
+  // por marca x objetivo
+  html += '<div class="card"><h2>Para onde foi o dinheiro</h2><p class="mut">Investimento de cada marca por tipo de campanha.</p>' + tableWrap('<table><thead><tr><th>Marca</th>' + ids.map(function (id) { return '<th>' + objNome(id) + '</th>'; }).join('') + '<th>Total</th></tr></thead><tbody>' + ms.concat([{ nome: 'Sem marca definida', cor: '#888', _sem: true }]).map(function (m) {
+    var rows = cur.filter(function (r) { var x = marcaDaLinha(r); return m._sem ? !x : x === m.nome; }); if (!rows.length) return '';
+    return '<tr><td><span class="dotm" style="background:' + m.cor + '"></span>' + esc(m.nome) + '</td>' + ids.map(function (id) { var s = S(rows.filter(function (r) { return objAnuncio(r) === id; })); return '<td>' + (s ? money(s) : '—') + '</td>'; }).join('') + '<td><b>' + money(S(rows)) + '</b></td></tr>';
+  }).join('') + '</tbody></table>') + '</div>';
+  // por plataforma
+  var plats = {}; cur.forEach(function (r) { plats[r.platform] = (plats[r.platform] || 0) + r.spend; });
+  var pk = Object.keys(plats).sort(function (a, b) { return plats[b] - plats[a]; }), tot = S(cur) || 1;
+  html += '<div class="card"><h2>Por plataforma</h2>' + pk.map(function (p) { return '<div class="prow"><span class="pn">' + platNome(p) + '</span><span class="pb"><span style="width:' + (plats[p] / tot * 100).toFixed(1) + '%"></span></span><span class="pv">' + money(plats[p]) + ' <span class="prev">· ' + nf(plats[p] / tot * 100, 0) + '%</span></span></div>'; }).join('') + '</div>';
+  // custo por seguidor, por marca
+  var csr = ms.map(function (m) { return { m: m, c: custoSeguidor(m.nome, D.redePrincipal || (temRede('instagram') ? 'instagram' : 'facebook')) }; }).filter(function (x) { return x.c; });
+  if (csr.length) html += '<div class="card"><h2>Custo por seguidor</h2><p class="mut">Investimento do anúncio de seguidores dividido pelos seguidores ganhos nos dias em que ele rodou.</p>' + tableWrap('<table><thead><tr><th>Marca</th><th>Investido</th><th>Seguidores ganhos</th><th>Custo por seguidor</th></tr></thead><tbody>' + csr.map(function (x) {
+    return '<tr><td><span class="dotm" style="background:' + x.m.cor + '"></span>' + esc(x.m.nome) + '</td><td>' + money(x.c.spend) + '</td><td>' + count(x.c.gain) + '</td><td><b>' + money(x.c.cost) + '</b></td></tr>';
+  }).join('') + '</tbody></table>') + '</div>';
+  v.innerHTML = html;
+}
+
+/* ---------- aba: Resumo WhatsApp ---------- */
+function renderSocWa(per) {
+  var v = $('#v-wa'); if (!v) return;
+  var strip = function (s) { return String(s || '').replace(/<[^>]+>/g, ''); };
+  var ins = socInsights(per).filter(function (i) { return !i.hidden; });
+  var lines = ['*' + (D.cliente || '') + ' · Redes sociais*', fmtD(per.from, 1) + ' → ' + fmtD(per.to, 1), ''];
+  ins.forEach(function (i) { lines.push((i.t === 'pos' ? '✅ ' : i.t === 'att' ? '⚠️ ' : '▪️ ') + strip(i.title) + (i.body && !i.brand ? '\n   ' + strip(i.body) : '')); });
+  var text = lines.join('\n');
+  v.innerHTML = '<div class="card"><div class="bar"><h2>Resumo para WhatsApp</h2><button class="btn pri" id="dzCopy">Copiar texto</button></div><p class="mut">Texto pronto com o período e a marca escolhidos.</p><textarea id="dzWaTxt" style="min-height:280px">' + esc(text) + '</textarea></div>';
+  $('#dzCopy').onclick = function () { var t = $('#dzWaTxt'); t.select(); try { navigator.clipboard.writeText(t.value); } catch (e) { document.execCommand('copy'); } this.textContent = '✓ Copiado'; };
+}
+function injectSocStyle() {
+  var s = document.createElement('style'); s.id = 'dz-soc-style';
+  s.textContent = '.dz .dotm{display:inline-block;width:9px;height:9px;border-radius:50%;margin-right:7px;vertical-align:baseline}.dz .bgrid{display:grid;gap:12px;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));margin-top:10px}' +
+    '.dz .bcard{background:var(--card2);border-radius:12px;padding:14px;border:1px solid var(--line)}.dz .bn{font-weight:600;margin-bottom:10px}' +
+    '.dz .brow{display:grid;grid-template-columns:auto 1fr auto;gap:2px 10px;align-items:baseline;padding:7px 0;border-top:1px solid var(--line)}.dz .brow .rn{color:var(--mut);font-size:12px}.dz .brow .rv{font-size:20px;font-weight:600;text-align:right}.dz .brow .rg{font-size:13px;font-weight:600}.dz .brow .rr{grid-column:1/4;font-size:12.5px;color:var(--mut)}' +
+    '.dz .ins .ib b{display:inline;margin:0}.dz .bs{font-size:12.5px;color:var(--mut);margin-top:8px;line-height:1.5}.dz .bs b{color:var(--tx)}.dz td.up{color:var(--ok)}.dz td.down{color:var(--bad)}.dz .dl{font-size:11.5px;margin-left:4px}' +
+    '.dz .prow{display:grid;grid-template-columns:110px 1fr auto;gap:10px;align-items:center;padding:6px 0}.dz .prow .pb{height:10px;background:var(--card2);border-radius:6px;overflow:hidden}.dz .prow .pb span{display:block;height:100%;background:var(--ac)}.dz .prow .pv{font-size:13px;white-space:nowrap}' +
+    '@container (max-width:640px){.dz .prow{grid-template-columns:80px 1fr auto}}';
+  document.head.appendChild(s);
+}
+
 /* ============================== ORQUESTRAÇÃO ============================== */
 function syncBar(per) {
   $$('#dzPresets .pill').forEach(function (b) { b.classList.toggle('on', b.dataset.p === STATE.preset); });
@@ -2563,13 +3059,17 @@ function syncBar(per) {
   var al = Object.keys(ac).sort();
   $('#dzAcct').style.display = al.length > 1 ? '' : 'none';
   $('#dzAcct').innerHTML = '<option value="all">' + L('Todas as contas', 'Todas las cuentas') + '</option>' + al.map(function (a) { return '<option' + (STATE.acct === a ? ' selected' : '') + '>' + esc(a) + '</option>'; }).join('');
+  if (SOCM) {
+    $('#dzPlat').style.display = 'none'; $('#dzAcct').style.display = 'none';
+    var sm = $('#dzMarca'); if (sm) { sm.style.display = marcas().length > 1 ? '' : 'none'; sm.innerHTML = '<option value="all">Todas as marcas</option>' + marcas().map(function (m) { return '<option' + (STATE.marca === m.nome ? ' selected' : '') + '>' + esc(m.nome) + '</option>'; }).join(''); }
+  }
   $('#dzPer').innerHTML = '<b style="color:var(--tx)">' + fmtD(per.from) + ' → ' + fmtD(per.to) + '</b> · ' + L('comparado com', 'comparado con') + ' ' + fmtD(per.pFrom, per.cmpMode !== 'prev') + ' → ' + fmtD(per.pTo, per.cmpMode !== 'prev') + (per.isMtd && per.cmpMode === 'prev' ? ' (' + L('mês anterior inteiro', 'mes anterior completo') + ')' : '');
   $('#dzUpd').textContent = STATE.loadedAt ? L('Dados lidos em ', 'Datos leídos el ') + STATE.loadedAt.toLocaleString(LOC()) + (lastDataDate() ? ' · ' + L('último dia com dados: ', 'último día con datos: ') + fmtD(lastDataDate(), 1) : '') : '';
 }
 function renderAll() {
   var per = resolvePeriod();
   syncBar(per);
-  [['overview', function () { renderOverview(per); }], ['funnels', function () { renderFunnels(per); }], ['sim', function () { renderSim(per); }], ['camp', function () { renderCamp(per); }], ['crm', function () { renderCRM(per); }], ['pace', renderPace], ['social', function () { renderSocial(per); }], ['wa', function () { renderWa(per); }], ['diag', renderDiag]].forEach(function (x) {
+  (SOCM ? [['soc', function () { renderSocResumo(per); }], ['seg', function () { renderSocSeg(per); }], ['eng', function () { renderSocEng(per); }], ['ads', function () { renderSocAds(per); }], ['wa', function () { renderSocWa(per); }], ['diag', renderDiag]] : [['overview', function () { renderOverview(per); }], ['funnels', function () { renderFunnels(per); }], ['sim', function () { renderSim(per); }], ['camp', function () { renderCamp(per); }], ['crm', function () { renderCRM(per); }], ['pace', renderPace], ['social', function () { renderSocial(per); }], ['wa', function () { renderWa(per); }], ['diag', renderDiag]]).forEach(function (x) {
     try { x[1](); } catch (e) { var el = $('#v-' + x[0]); if (el) el.innerHTML = '<div class="card down">' + L('Erro ao montar esta aba: ', 'Error al armar esta pestaña: ') + esc(e.message) + '</div>'; if (window.console) console.error(e); }
   });
   setTimeout(function () { enhanceTables(); reportHeight(); }, 50);
@@ -2580,6 +3080,7 @@ function run() {
 }
 function init() {
   injectStyle();
+  if (SOCM) injectSocStyle();
   initSources();
   shell();
   lockThen(run);
